@@ -1,4 +1,4 @@
-"""Explicit integration run against an isolated copy of a committed T07 agent."""
+"""Run Rust processes or the archived Python reference against the v1 receiver."""
 import json
 import os
 from pathlib import Path
@@ -23,10 +23,13 @@ def stop(process):
             process.wait()
 
 
+BINARY = os.environ.get("TOKN_AGENT_BIN")
+
+
 class AgentTest(Loopback):
     def launch(self, home):
         process = subprocess.Popen(
-            [sys.executable, "-B", "-m", "agent"], cwd=self.root,
+            [str(Path(BINARY).resolve())] if BINARY else [sys.executable, "-B", "-m", "agent"], cwd=self.root,
             env={"HOME": str(home), "PYTHONNOUSERSITE": "1"},
         )
         self.addCleanup(stop, process)
@@ -48,7 +51,10 @@ class AgentTest(Loopback):
     def setUp(self):
         self.start(Receiver())
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        ref = os.environ.get("TOKN_AGENT_REF", "feature/T07-agent")
+        self.processes = {}
+        if BINARY:
+            return
+        ref = os.environ.get("TOKN_AGENT_REF", "HEAD")
         commit = subprocess.check_output(
             ["git", "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
             cwd=ROOT, text=True).strip()
@@ -58,8 +64,6 @@ class AgentTest(Loopback):
                        cwd=ROOT, check=True)
         with zipfile.ZipFile(archive) as files:
             files.extractall(self.root)
-
-        self.processes = {}
 
     def configure(self, source, **options):
         home = self.root / source
@@ -72,6 +76,7 @@ class AgentTest(Loopback):
             source=source, host="127.0.0.1", port=self.port, **options)))
         return home
 
+    @unittest.skipIf(BINARY, "Python in-process fixture only")
     def test_full_snapshots(self):
         sys.path.insert(0, str(self.root))
         self.addCleanup(sys.path.remove, str(self.root))

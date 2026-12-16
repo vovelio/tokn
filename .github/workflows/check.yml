@@ -1,4 +1,4 @@
-name: Проверка документации
+name: TOKN checks
 on: [push, pull_request]
 permissions:
   contents: read
@@ -10,3 +10,19 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s tests -v
+  linux-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo fmt --manifest-path agent/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path agent/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --release --manifest-path agent/Cargo.toml
+      - run: cargo build --locked --release --manifest-path agent/Cargo.toml
+      - run: TOKN_AGENT_BIN=agent/target/release/tokn python3 tests/e2e_agent.py AgentTest.test_two_processes -v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tokn-linux-x86_64
+          path: agent/target/release/tokn
+          retention-days: 7

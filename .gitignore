@@ -17,3 +17,5 @@ credentials.json
 config.toml
 secrets.h
 nvs.bin
+
+/agent/target/

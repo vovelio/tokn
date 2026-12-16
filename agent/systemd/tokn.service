@@ -3,9 +3,7 @@ Description=TOKN desktop agent
 
 [Service]
 Type=simple
-WorkingDirectory=%h/.local/share/tokn
-ExecStart=/usr/bin/python3 -m agent
-Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=%h/.local/bin/tokn
 Restart=on-failure
 RestartSec=10
 UMask=0077
