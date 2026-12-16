@@ -36,7 +36,7 @@ const palettes = [
   ["#050505", "#fafafa", "#c1c1c1", "#414141", "#ffffff", "#ffffff", "Golos"],
   ["#0b2929", "#f2fff8", "#b3d2c8", "#30504e", "#ff995e", "#91ecc0", "Man"],
 ];
-function draw(canvas, k, m, activity, detail) {
+function draw(canvas, k, m, activity, detail, choosing) {
   const c = canvas.getContext("2d");
   const [bg, ink, muted, rule, accent, alt, font] = palettes[k];
   const rect = (x, y, w, h, color) => {
@@ -77,23 +77,25 @@ function draw(canvas, k, m, activity, detail) {
     offline = !connected.some(Boolean);
   rect(0, 0, 480, 320, bg);
   connected.forEach((on, i) => {
-    let x = i ? 122 : 18;
+    const x = i ? 85 : 14;
     if (on) circle(x + 5, 23, 5, k === 3 ? alt : ink);
     else {
       rect(x, 22, 11, 3, muted);
     }
-    text(
-      devices[i] + (on ? "" : " выкл"),
-      x + 16,
-      24,
-      16,
-      on ? ink : muted,
-      600,
-    );
+    text(devices[i] + (on ? "" : " ×"), x + 16, 24, 16, on ? ink : muted, 600);
   });
-  rect(304, 11, 59, 24, k === 0 ? ink : rule);
-  mid("DEMO", 333, 24, 15, k === 0 ? bg : ink, 700);
-  if (!offline) right(clock, 462, 24, 21, ink, 650);
+  rect(201, 11, 59, 24, k === 0 ? ink : rule);
+  mid("DEMO", 230, 24, 15, k === 0 ? bg : ink, 700);
+  if (!offline) right(clock, 333, 24, 19, ink, 650);
+  right(
+    pageName(offline, choosing, activity, detail),
+    466,
+    24,
+    18,
+    ink,
+    700,
+    124,
+  );
   rect(18, 46, 444, 1, rule);
   if (offline) {
     mid(clock, 240, 133, 106, ink, 600);
@@ -118,13 +120,54 @@ function draw(canvas, k, m, activity, detail) {
     ["running", "permission"].includes(s.state),
   ).length;
   const alert = sessions[0]?.state;
-  const prompt =
-    alert === "permission"
-      ? "Нужно разрешение"
-      : alert === "error"
-        ? "Ошибка агента"
-        : "Активность";
-  const count = "Активных: " + active;
+  const notice =
+    alert === "permission" ? "Запрос" : alert === "error" ? "Ошибка" : null;
+  function navigation() {
+    const selected = choosing ? 2 : Number(activity);
+    const fill = k === 0 || k === 2 ? ink : alt;
+    rect(0, tabTop, 480, 1, rule);
+    tabsOnDevice.forEach((title, i) => {
+      const x = i * tabWidth,
+        center = x + tabWidth / 2;
+      const current = i === selected;
+      if (current) rect(x, tabTop, tabWidth, 320 - tabTop, fill);
+      else if (i && i - 1 !== selected) rect(x, tabTop + 9, 1, 38, rule);
+      const fg = current ? bg : ink;
+      if (i === 1) {
+        mid(title + " " + active, center, notice ? 282 : 292, 18, fg, 650, 152);
+        if (notice)
+          mid(
+            notice + " · " + sessions[0].device,
+            center,
+            304,
+            15,
+            current ? bg : accent,
+            650,
+            152,
+          );
+      } else
+        mid(
+          i === 2 ? title + " " + letters[k] : title,
+          center,
+          292,
+          19,
+          fg,
+          650,
+        );
+    });
+  }
+  navigation();
+  if (choosing) {
+    titles.forEach((title, i) => {
+      const y = 48 + i * rowHeight;
+      if (i === k) rect(0, y, 480, rowHeight, rule);
+      text(letters[i], 18, y + 27, 21, accent, 700);
+      text(title, 58, y + 27, 20, ink, 600);
+      if (i === k) right("Выбран", 462, y + 27, 16, ink, 600);
+      if (i !== 3) rect(18, y + rowHeight - 1, 444, 1, rule);
+    });
+    return;
+  }
   const price = balance
     ? (balance.available_kopecks / 100).toLocaleString("ru-RU", {
         minimumFractionDigits: 2,
@@ -154,12 +197,6 @@ function draw(canvas, k, m, activity, detail) {
     );
     right(price, end, y, 24, low ? accent : ink, 650, end - x - 173);
   }
-  function action(y, fill, fg) {
-    rect(0, y, 480, 320 - y, fill);
-    const cy = (320 + y) / 2;
-    text(activity ? "‹  Обзор" : prompt, 18, cy, 20, fg, 650);
-    right(activity ? count : count + "  ›", 462, cy, 18, fg, 550);
-  }
   function status(s) {
     return s.state === "permission"
       ? "Ответьте на " + (s.device === "ПК" ? "ПК" : "ноутбуке")
@@ -182,8 +219,7 @@ function draw(canvas, k, m, activity, detail) {
         17,
         muted,
       );
-    rect(0, 264, 480, 56, ink);
-    text("‹  Обзор", 18, 292, 21, bg, 650);
+
     return;
   }
   if (activity) {
@@ -256,7 +292,6 @@ function draw(canvas, k, m, activity, detail) {
         rect(18, y + 104, 444, 1, rule);
       }
     });
-    action(264, k === 0 || k === 2 ? ink : rule, k === 0 || k === 2 ? bg : ink);
     return;
   }
   if (k === 0) {
@@ -271,17 +306,12 @@ function draw(canvas, k, m, activity, detail) {
     });
     rect(18, 220, 444, 1, rule);
     money(242);
-    action(266, ink, bg);
-    if (prompt !== "Активность") rect(0, 266, 7, 54, "#ff6327");
   } else if (k === 1) {
-    rect(0, 48, 480, 48, prompt === "Активность" ? alt : accent);
-    text("ACT / " + active, 18, 73, 18, bg);
-    right(prompt + "  ›", 462, 73, 20, bg);
-    text("ОСТАТОК", 18, 118, 16, ink);
+    text("ОСТАТОК", 18, 67, 16, ink);
     for (let j = 0; j <= 4; j++)
-      mid(String(j * 25), 125 + 82 * j, 118, 15, muted);
+      mid(String(j * 25), 125 + 82 * j, 67, 15, muted);
     quotas.forEach((q, i) => {
-      const y = 147 + i * 62;
+      const y = 96 + i * 64;
       text("Codex / " + labels[i], 18, y, 18, ink);
       right(reset(q), 462, y, 16, muted);
       right(value(q), 110, y + 30, 32, i ? alt : accent);
@@ -294,8 +324,8 @@ function draw(canvas, k, m, activity, detail) {
           j * 2 + 1 <= q?.remaining ? (i ? alt : accent) : rule,
         );
     });
-    rect(18, 265, 444, 1, rule);
-    money(291);
+    rect(18, 216, 444, 1, rule);
+    money(240);
   } else if (k === 2) {
     text("CODEX   /   ОСТАЛОСЬ", 18, 68, 16, muted, 500, "left", 300, "Plex");
     quotas.forEach((q, i) => {
@@ -320,9 +350,6 @@ function draw(canvas, k, m, activity, detail) {
       text(reset(q), 223, y + 44, 18, muted);
     });
     money(246);
-    for (let j = 0; j < 75; j++) circle(18 + j * 6, 267, 1, muted);
-    text(prompt, 18, 294, 19, ink, 600);
-    right(count + "  ›", 462, 294, 18);
   } else {
     quotas.forEach((q, i) => {
       const radius = i ? 65 : 86;
@@ -347,6 +374,5 @@ function draw(canvas, k, m, activity, detail) {
     mid("Осталось", 117, 164, 16, muted, 600);
     rect(18, 219, 444, 1, rule);
     money(240);
-    action(266, prompt === "Активность" ? alt : accent, bg);
   }
 }

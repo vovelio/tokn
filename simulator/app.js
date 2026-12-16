@@ -1,11 +1,21 @@
 const el = (id) => document.getElementById(id);
-const titles = [
-  "Industrial Minimalism",
-  "Technical Instrument",
-  "Monochrome Digital",
-  "Original TOKN",
-];
-const letters = [..."ABCD"];
+let choosing = false;
+function showTab(index) {
+  if (index === 2) choosing = !choosing;
+  else {
+    choosing = false;
+    detail = null;
+    activity = index === 1;
+  }
+  render();
+}
+function chooseStyle(index) {
+  focusIndex = index;
+  choosing = false;
+  render();
+  cards[index].canvas.focus({ preventScroll: true });
+  cards[index].node.scrollIntoView({ block: "nearest" });
+}
 let detail = null;
 let packets = samples,
   elapsed = 0,
@@ -24,6 +34,7 @@ const cards = titles.map((title, k) => {
     '</button><button class="png">↓ PNG</button></div><div class="scroll"><div class="device"><canvas width="480" height="320" role="button" tabindex="0"></canvas></div></div>';
   const canvas = node.querySelector("canvas");
   node.querySelector(".open").onclick = () => {
+    choosing = false;
     focusIndex = focusIndex === k ? -1 : k;
     render();
   };
@@ -36,11 +47,13 @@ const cards = titles.map((title, k) => {
       "-" +
       (stopped.every((t) => t !== null && elapsed - t >= 30)
         ? "standby"
-        : detail !== null
-          ? "quota"
-          : activity
-            ? "activity"
-            : "overview") +
+        : choosing
+          ? "style"
+          : detail !== null
+            ? "quota"
+            : activity
+              ? "activity"
+              : "overview") +
       ".png";
     link.click();
   };
@@ -48,19 +61,40 @@ const cards = titles.map((title, k) => {
     if (stopped.every((t) => t !== null && elapsed - t >= 30)) return;
     const x = e.offsetX / zoom,
       y = e.offsetY / zoom;
+    if (!e.detail) {
+      showTab(activity || detail !== null ? 0 : 1);
+      return;
+    }
+    if (x < 0 || x >= 480 || y < 0 || y >= 320) return;
+    if (y >= tabTop) {
+      showTab(Math.floor(x / tabWidth));
+      return;
+    }
+    if (choosing) {
+      if (y >= 48) chooseStyle(Math.floor((y - 48) / rowHeight));
+      return;
+    }
     if (detail !== null) detail = null;
-    else if (!activity && e.detail && k === 0 && y >= 88 && y < 220)
-      detail = Number(x >= 240);
-    else if (!activity && e.detail && k === 1 && y >= 135 && y < 260)
-      detail = Number(y >= 198);
-    else if (!activity && e.detail && k === 3 && y >= 48 && y < 219)
-      detail =
-        x < 222 ? Number(Math.hypot(x - 117, y - 146) < 76) : Number(y >= 132);
-    else activity = !activity;
+    else if (!activity) detail = quotaAt(k, x, y);
     render();
   };
   canvas.onkeydown = (e) => {
-    if (k !== 2 && !activity && ["1", "2"].includes(e.key)) {
+    if (stopped.every((t) => t !== null && elapsed - t >= 30)) return;
+    if (e.key === "Escape") {
+      choosing = false;
+      detail = null;
+      render();
+      return;
+    }
+    if (e.key.toLowerCase() === "s") {
+      showTab(2);
+      return;
+    }
+    if (choosing) {
+      if (["1", "2", "3", "4"].includes(e.key)) chooseStyle(Number(e.key) - 1);
+      return;
+    }
+    if (!activity && ["1", "2"].includes(e.key)) {
       detail = Number(e.key) - 1;
       render();
       return;
@@ -101,6 +135,7 @@ const controls = devices.map((name, i) => {
   return { check, state };
 });
 function restart() {
+  choosing = false;
   detail = null;
   elapsed = scene.value === "lost" ? 31 : 0;
   stopped = scene.value === "lost" ? [0, 0] : [null, null];
@@ -114,7 +149,6 @@ function tabs(id, select) {
   Array.from(el(id).children).forEach(
     (b, i) =>
       (b.onclick = () => {
-        detail = null;
         select(i);
         render();
       }),
@@ -123,9 +157,12 @@ function tabs(id, select) {
 el("view").innerHTML = ["Все", ...letters]
   .map((t) => "<button>" + t + "</button>")
   .join("");
-tabs("view", (i) => (focusIndex = i - 1));
+tabs("view", (i) => {
+  choosing = false;
+  focusIndex = i - 1;
+});
 tabs("zoom", (i) => (zoom = i + 1));
-tabs("screen", (i) => (activity = !!i));
+tabs("screen", showTab);
 scene.onchange = restart;
 el("reset").onclick = () => {
   scene.value = "base";
@@ -148,7 +185,11 @@ function render() {
     stopped,
   );
   const offline = !m.connected.some(Boolean);
-  if (offline) detail = null;
+  if (offline) {
+    detail = null;
+    choosing = false;
+    activity = false;
+  }
   for (const [id, index] of Object.entries({
     view: focusIndex + 1,
     zoom: zoom - 1,
@@ -184,13 +225,15 @@ function render() {
     canvas.setAttribute(
       "aria-label",
       titles[k] +
-        (offline
-          ? " · Нет связи"
-          : activity || detail !== null
-            ? " · К обзору"
-            : " · К активности"),
+        " · " +
+        pageName(offline, choosing, activity, detail) +
+        (choosing
+          ? " · Выберите стиль клавишами 1–4"
+          : offline
+            ? ""
+            : " · S для смены стиля"),
     );
-    draw(canvas, k, m, activity, detail);
+    draw(canvas, k, m, activity, detail, choosing);
   });
 }
 async function init() {
