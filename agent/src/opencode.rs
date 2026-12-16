@@ -58,7 +58,8 @@ fn total(v: &Value) -> Option<u64> {
     (n < 1 << 53).then_some(n)
 }
 fn ident(v: &Value) -> Option<&str> {
-    v.as_str().filter(|s| (1..=256).contains(&s.len()))
+    v.as_str()
+        .filter(|s| !s.is_empty() && s.chars().take(257).count() <= 256)
 }
 impl Stream {
     fn feed(&mut self, v: &Value) -> Option<()> {
@@ -66,15 +67,16 @@ impl Stream {
         let kind = e["type"].as_str()?;
         let d = e.get("data").unwrap_or(&e["properties"]);
         let info = &d["info"];
-        let raw = ident(&d["sessionID"]).or_else(|| {
-            ident(
+        let raw = match &d["sessionID"] {
+            v if v.is_null() || v == "" => ident(
                 &info[if kind == "message.updated" {
                     "sessionID"
                 } else {
                     "id"
                 }],
-            )
-        })?;
+            ),
+            v => ident(v),
+        }?;
         let id = alias("oc", raw);
         let pos = self.0.iter().position(|s| s.id == id);
         let state = match kind {
@@ -154,31 +156,38 @@ fn listen(port: u16, out: &Shared) -> Result<u64> {
             .call();
         let r = match r {
             Err(ureq::Error::Status(404, _)) => continue,
-            Err(ureq::Error::Status(401, _)) => return Ok(60),
+            Err(ureq::Error::Status(401, _)) => {
+                eprintln!("OpenCode: нужен вход");
+                return Ok(60);
+            }
             Err(ureq::Error::Status(429, r)) => {
                 return Ok(r
                     .header("Retry-After")
+                    .filter(|s| s.len() <= 9 && s.bytes().all(|c| c.is_ascii_digit()))
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(60))
             }
             _ => r?,
         };
-        if r.status() != 200 || r.content_type() != "text/event-stream" {
+        if r.status() != 200 {
+            return Ok(0);
+        }
+        if !r.content_type().eq_ignore_ascii_case("text/event-stream") {
             continue;
         }
         let mut reader = BufReader::new(r.into_reader());
         let mut stream = Stream::default();
-        let (mut event, mut line) = (Vec::new(), String::new());
+        let (mut event, mut line) = (Vec::new(), Vec::new());
         loop {
             line.clear();
-            let n = reader.by_ref().take(262145).read_line(&mut line)?;
+            let n = reader.by_ref().take(262145).read_until(b'\n', &mut line)?;
             if n == 0 {
                 return Ok(0);
             }
             ensure!(event.len() + n <= 262144);
-            if let Some(s) = line.strip_prefix("data:") {
-                event.extend_from_slice(s.as_bytes())
-            } else if line.trim().is_empty() && !event.is_empty() {
+            if let Some(s) = line.strip_prefix(b"data:") {
+                event.extend_from_slice(s)
+            } else if matches!(line.as_slice(), b"\n" | b"\r\n") && !event.is_empty() {
                 if let Ok(v) = serde_json::from_slice(&event) {
                     if stream.feed(&v).is_some() {
                         out.lock().unwrap().oc = stream.rows()
@@ -243,4 +252,65 @@ fn local_stream() -> Result<()> {
     server.join().unwrap();
     assert_eq!(data.lock().unwrap().oc[0]["state"], "permission");
     Ok(())
+}
+
+#[test]
+fn http_errors_and_legacy_stream() -> Result<()> {
+    for (status, wait) in [(401, 60), (429, 315), (404, 0)] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let server = thread::spawn(move || {
+            for path in ["/api/event?", "/global/event"] {
+                let (mut c, _) = listener.accept().unwrap();
+                let mut request = String::new();
+                let mut reader = BufReader::new(&c);
+                while !request.ends_with("\r\n\r\n") {
+                    assert!(reader.read_line(&mut request).unwrap() > 0);
+                }
+                assert!(request.starts_with(&format!("GET {path}")));
+                if path == "/global/event" {
+                    let event = json!({"payload":{"type":"message.updated","properties":{"info":{"role":"assistant","sessionID":"s","modelID":"a/Qwen3"}}}});
+                    write!(c,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n").unwrap();
+                    c.write_all(b"data: \xff\n\n").unwrap();
+                    write!(c, "data: {event}\r\n\r\n").unwrap();
+                } else {
+                    write!(
+                        c,
+                        "HTTP/1.1 {status} Error\r\nRetry-After: 315\r\nContent-Length: 0\r\n\r\n"
+                    )
+                    .unwrap();
+                    if status != 404 {
+                        break;
+                    }
+                }
+            }
+        });
+        let data = Shared::default();
+        assert_eq!(listen(port, &data)?, wait);
+        server.join().unwrap();
+        let d = data.lock().unwrap();
+        if status == 404 {
+            assert_eq!(d.oc[0]["model"], "qwen");
+        } else {
+            assert!(d.oc.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_ids_and_pending_requests() {
+    let mut stream = Stream::default();
+    stream.feed(&json!({"type":"session.status","data":{"status":{"type":"busy"},"sessionID":true,"info":{"id":"other"}}}));
+    assert!(stream.rows().is_empty());
+    let id = "я".repeat(256);
+    for req in ["first", "second"] {
+        stream.feed(&json!({"type":"permission.asked","data":{"sessionID":id,"id":req}}));
+    }
+    stream.feed(&json!({"type":"permission.replied","data":{"sessionID":id,"requestID":"first"}}));
+    assert_eq!(stream.rows()[0]["state"], "permission");
+    stream.feed(&json!({"type":"session.idle","data":{"sessionID":id}}));
+    assert_eq!(stream.rows()[0]["state"], "idle");
+    stream.feed(&json!({"type":"session.deleted","data":{"sessionID":id}}));
+    assert!(stream.rows().is_empty());
 }
