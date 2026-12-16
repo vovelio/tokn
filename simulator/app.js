@@ -19,7 +19,7 @@ let packets = samples,
   elapsed = 0,
   stopped = [null, null],
   activity = false,
-  focusIndex = -1,
+  focusIndex = letters.indexOf(location.hash.slice(1).toUpperCase()),
   zoom = 1;
 const scene = el("scene");
 const cards = titles.map((title, k) => {
@@ -74,13 +74,19 @@ const cards = titles.map((title, k) => {
       return;
     }
     if (detail !== null) detail = null;
-    else if (selected === "all" && y >= 48 && y < (activity ? 260 : 220)) {
+    else if (
+      selected === "all" &&
+      y >= (k === 4 ? 82 : 48) &&
+      y < (activity ? 260 : 220)
+    ) {
       const i =
         activity &&
         k === 3 &&
         !pages.slice(1, 3).some((p) => p.session.model.length > 20)
           ? Number(x >= 240)
-          : Number(y >= (activity ? 154 : 134));
+          : Number(
+              y >= (k === 4 ? (activity ? 172 : 153) : activity ? 154 : 134),
+            );
       if (pages[i + 1]) selected = pages[i + 1].key;
     } else if (
       !activity &&

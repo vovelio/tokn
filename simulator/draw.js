@@ -35,6 +35,7 @@ const palettes = [
   ["#11191f", "#f4f6ed", "#b2bfc8", "#35424b", "#ff8945", "#74dfeb", "Plex"],
   ["#050505", "#fafafa", "#c1c1c1", "#414141", "#ffffff", "#ffffff", "Golos"],
   ["#0b2929", "#f2fff8", "#b3d2c8", "#30504e", "#ff995e", "#91ecc0", "Man"],
+  ["#19191c", "#faf1e6", "#bcb8b5", "#403e43", "#ff996e", "#a9dfb9", "Plex"],
 ];
 function draw(canvas, k, m, activity, detail, page, pageCount) {
   const c = canvas.getContext("2d");
@@ -78,7 +79,8 @@ function draw(canvas, k, m, activity, detail, page, pageCount) {
   rect(0, 0, 480, 320, bg);
   connected.forEach((on, i) => {
     const x = i ? 85 : 14;
-    if (on) circle(x + 5, 23, 5, k === 3 ? alt : ink);
+    if (k === 4) text(on ? "+" : "-", x, 24, 19, on ? alt : muted);
+    else if (on) circle(x + 5, 23, 5, k === 3 ? alt : ink);
     else {
       rect(x, 22, 11, 3, muted);
     }
@@ -89,6 +91,20 @@ function draw(canvas, k, m, activity, detail, page, pageCount) {
   if (!offline) right(clock, 333, 24, 19, ink, 650);
   right(pageName(offline, activity, detail), 466, 24, 18, ink, 700, 124);
   rect(18, 46, 444, 1, rule);
+  if (offline && k === 4) {
+    terminalPrompt("wait");
+    mid(clock, 240, 143, 92, ink);
+    mid(
+      timeAt(now, { weekday: "long", day: "numeric", month: "long" }),
+      240,
+      208,
+      20,
+      muted,
+    );
+    text("[offline]", 16, 273, 18, accent);
+    right("Данные " + duration(m.age) + " назад", 462, 273, 17, muted);
+    return;
+  }
   if (offline) {
     mid(clock, 240, 133, 106, ink, 600);
     mid(
@@ -115,14 +131,14 @@ function draw(canvas, k, m, activity, detail, page, pageCount) {
   const notice =
     alert === "permission" ? "Запрос" : alert === "error" ? "Ошибка" : null;
   function navigation() {
-    const fill = k === 0 || k === 2 ? ink : alt;
+    const fill = k === 4 ? accent : k === 0 || k === 2 ? ink : alt;
     rect(0, tabTop, 480, 1, rule);
     tabsOnDevice.forEach((title, i) => {
       const x = i * tabWidth,
         center = x + tabWidth / 2;
       if (i === Number(activity)) {
         rect(x, tabTop, tabWidth, 56, fill);
-        mid(title, center, 282, 18, bg, 700, 136);
+        mid(k === 4 ? "[" + title + "]" : title, center, 282, 18, bg, 700, 136);
         mid(page.title, center, 304, 16, bg, 550, 136);
         if (pageCount > 1) {
           for (const dir of [-1, 1]) {
@@ -191,6 +207,36 @@ function draw(canvas, k, m, activity, detail, page, pageCount) {
     return s.state === "permission"
       ? "Ответьте на " + (s.device === "ПК" ? "ПК" : "ноутбуке")
       : names[s.state];
+  }
+  function terminalPrompt(command) {
+    text("tokn", 16, 67, 20, accent);
+    text(":~$", 64, 67, 20, muted);
+    text(command, 112, 67, 20, ink);
+    rect(116 + command.length * 12, 57, 10, 20, accent);
+  }
+  if (k === 4) {
+    drawTerminal({
+      m,
+      activity,
+      detail,
+      page,
+      price,
+      low,
+      value,
+      reset,
+      labels,
+      status,
+      terminalPrompt,
+      text,
+      right,
+      rect,
+      ink,
+      muted,
+      rule,
+      accent,
+      alt,
+    });
+    return;
   }
   if (detail !== null) {
     const q = quotas[detail];

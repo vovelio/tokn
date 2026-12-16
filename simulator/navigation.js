@@ -3,8 +3,9 @@ const titles = [
   "Technical Instrument",
   "Monochrome Digital",
   "Original TOKN",
+  "Terminal",
 ];
-const letters = [..."ABCD"];
+const letters = [..."ABCDE"];
 const tabTop = 264,
   tabWidth = 240,
   arrowWidth = 52;
@@ -41,6 +42,9 @@ function quotaAt(k, x, y) {
       break;
     case 2:
       if (y >= 82 && y < 230) return Number(y >= 156);
+      break;
+    case 4:
+      if (y >= 88 && y < 220) return Number(y >= 154);
       break;
     case 3:
       if (y >= 48 && y < 219)
