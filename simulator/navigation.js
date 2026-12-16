@@ -6,17 +6,30 @@ const titles = [
 ];
 const letters = [..."ABCD"];
 const tabTop = 264,
-  tabWidth = 160,
-  rowHeight = 54;
-const tabsOnDevice = ["Обзор", "Активность", "Стиль"];
-function pageName(offline, choosing, activity, detail) {
+  tabWidth = 240,
+  arrowWidth = 52;
+const tabsOnDevice = ["Обзор", "Активность"];
+function pageName(offline, activity, detail) {
   return offline
     ? "Ожидание"
-    : choosing
-      ? "Стиль"
-      : detail !== null
-        ? "Лимит"
-        : tabsOnDevice[Number(activity)];
+    : detail !== null
+      ? "Лимит"
+      : tabsOnDevice[Number(activity)];
+}
+const toolName = (s) => (s.tool === "codex" ? "Codex" : "OpenCode");
+function pagesFor(models) {
+  return [
+    { key: "all", title: "Все" },
+    ...models.map(({ key, session }, index) => ({
+      key,
+      title:
+        toolName(session) +
+        (models.filter((m) => m.session.tool === session.tool).length > 1
+          ? " " + (index + 1) + "/" + models.length
+          : ""),
+      session,
+    })),
+  ];
 }
 function quotaAt(k, x, y) {
   switch (k) {

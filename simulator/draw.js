@@ -36,7 +36,7 @@ const palettes = [
   ["#050505", "#fafafa", "#c1c1c1", "#414141", "#ffffff", "#ffffff", "Golos"],
   ["#0b2929", "#f2fff8", "#b3d2c8", "#30504e", "#ff995e", "#91ecc0", "Man"],
 ];
-function draw(canvas, k, m, activity, detail, choosing) {
+function draw(canvas, k, m, activity, detail, page, pageCount) {
   const c = canvas.getContext("2d");
   const [bg, ink, muted, rule, accent, alt, font] = palettes[k];
   const rect = (x, y, w, h, color) => {
@@ -87,15 +87,7 @@ function draw(canvas, k, m, activity, detail, choosing) {
   rect(201, 11, 59, 24, k === 0 ? ink : rule);
   mid("DEMO", 230, 24, 15, k === 0 ? bg : ink, 700);
   if (!offline) right(clock, 333, 24, 19, ink, 650);
-  right(
-    pageName(offline, choosing, activity, detail),
-    466,
-    24,
-    18,
-    ink,
-    700,
-    124,
-  );
+  right(pageName(offline, activity, detail), 466, 24, 18, ink, 700, 124);
   rect(18, 46, 444, 1, rule);
   if (offline) {
     mid(clock, 240, 133, 106, ink, 600);
@@ -123,51 +115,49 @@ function draw(canvas, k, m, activity, detail, choosing) {
   const notice =
     alert === "permission" ? "Запрос" : alert === "error" ? "Ошибка" : null;
   function navigation() {
-    const selected = choosing ? 2 : Number(activity);
     const fill = k === 0 || k === 2 ? ink : alt;
     rect(0, tabTop, 480, 1, rule);
     tabsOnDevice.forEach((title, i) => {
       const x = i * tabWidth,
         center = x + tabWidth / 2;
-      const current = i === selected;
-      if (current) rect(x, tabTop, tabWidth, 320 - tabTop, fill);
-      else if (i && i - 1 !== selected) rect(x, tabTop + 9, 1, 38, rule);
-      const fg = current ? bg : ink;
-      if (i === 1) {
-        mid(title + " " + active, center, notice ? 282 : 292, 18, fg, 650, 152);
-        if (notice)
+      if (i === Number(activity)) {
+        rect(x, tabTop, tabWidth, 56, fill);
+        mid(title, center, 282, 18, bg, 700, 136);
+        mid(page.title, center, 304, 16, bg, 550, 136);
+        if (pageCount > 1) {
+          for (const dir of [-1, 1]) {
+            const cx = center + (dir * (tabWidth - arrowWidth)) / 2;
+            c.beginPath();
+            c.moveTo(cx - dir * 4, 284);
+            c.lineTo(cx + dir * 4, 292);
+            c.lineTo(cx - dir * 4, 300);
+            c.lineWidth = 3;
+            c.strokeStyle = bg;
+            c.stroke();
+          }
+        }
+      } else {
+        mid(
+          i ? title + " · " + active : title,
+          center,
+          i && notice ? 282 : 292,
+          19,
+          ink,
+          650,
+        );
+        if (i && notice)
           mid(
             notice + " · " + sessions[0].device,
             center,
             304,
-            15,
-            current ? bg : accent,
+            16,
+            accent,
             650,
-            152,
           );
-      } else
-        mid(
-          i === 2 ? title + " " + letters[k] : title,
-          center,
-          292,
-          19,
-          fg,
-          650,
-        );
+      }
     });
   }
   navigation();
-  if (choosing) {
-    titles.forEach((title, i) => {
-      const y = 48 + i * rowHeight;
-      if (i === k) rect(0, y, 480, rowHeight, rule);
-      text(letters[i], 18, y + 27, 21, accent, 700);
-      text(title, 58, y + 27, 20, ink, 600);
-      if (i === k) right("Выбран", 462, y + 27, 16, ink, 600);
-      if (i !== 3) rect(18, y + rowHeight - 1, 444, 1, rule);
-    });
-    return;
-  }
   const price = balance
     ? (balance.available_kopecks / 100).toLocaleString("ru-RU", {
         minimumFractionDigits: 2,
@@ -222,9 +212,64 @@ function draw(canvas, k, m, activity, detail, choosing) {
 
     return;
   }
+  const selected = page.session;
+  if (selected && (activity || selected.tool !== "codex")) {
+    const s = selected;
+    text(toolName(s), 18, 78, 25, ink, 700);
+    right(s.device, 462, 78, 20, muted);
+    text(s.model, 18, 125, 36, alt, 700, "left", 444);
+    text(activity ? status(s) : "Лимит · Нет данных", 18, 180, 22, accent, 650);
+    rect(18, 212, 444, 1, rule);
+    if (activity) {
+      text("Токены сессии", 18, 239, 18, muted);
+      right(s.tokens == null ? "Нет данных" : String(s.tokens), 462, 239, 22);
+    } else money(239);
+    return;
+  }
+  if (!activity && !selected) {
+    if (!m.recent.length) mid("Нет данных о моделях", 240, 132, 22, muted);
+    m.recent.forEach((s, i) => {
+      const y = 48 + i * 86;
+      const codex = s.tool === "codex";
+      const tone = codex ? alt : accent;
+      if (k === 1 || k === 3) rect(18, y + 12, 5, 60, tone);
+      const left = k === 1 || k === 3 ? 35 : 18;
+      text(toolName(s), left, y + 24, 22, ink, 700);
+      right(
+        codex
+          ? quotas.some((q) => q?.stale)
+            ? "Остаток устарел"
+            : "Осталось"
+          : names[s.state],
+        462,
+        y + 24,
+        17,
+        muted,
+        550,
+      );
+      if (s.model.length > 16) {
+        text(s.model, left, y + 48, 16, ink, 550, "left", 425);
+      } else text(s.model, left, y + 58, 26, tone, 700, "left", 170);
+      const line = codex
+        ? "5 ч " + value(quotas[0]) + "   Неделя " + value(quotas[1])
+        : s.device;
+      right(
+        line,
+        462,
+        y + (s.model.length > 16 ? 71 : 58),
+        s.model.length > 16 ? 16 : 21,
+        tone,
+        650,
+        245,
+      );
+      rect(18, y + 85, 444, 1, rule);
+    });
+    money(242);
+    return;
+  }
   if (activity) {
-    if (!sessions.length) mid("Нет данных о сессиях", 240, 152, 24);
-    sessions.forEach((s, i) => {
+    if (!m.recent.length) mid("Нет данных о сессиях", 240, 152, 24);
+    m.recent.forEach((s, i) => {
       const title = s.tool === "codex" ? "Codex" : "OpenCode",
         y = 48 + i * 106,
         urgent = ["permission", "error"].includes(s.state),
@@ -251,7 +296,7 @@ function draw(canvas, k, m, activity, detail, choosing) {
           16,
           tone,
         );
-      } else if (k === 3 && sessions.some((item) => item.model.length > 20)) {
+      } else if (k === 3 && m.recent.some((item) => item.model.length > 20)) {
         rect(18, y + 7, 444, 92, urgent ? accent : alt);
         text(s.device + " / " + title, 28, y + 32, 20, bg, 750);
         right(names[s.state], 452, y + 32, 18, bg, 700);
@@ -295,7 +340,7 @@ function draw(canvas, k, m, activity, detail, choosing) {
     return;
   }
   if (k === 0) {
-    text("Codex", 18, 72, 23, ink, 650);
+    text("Codex / " + selected.model, 18, 72, 23, ink, 650, "left", 310);
     right("Осталось", 462, 72, 18, muted);
     rect(240, 98, 1, 107, rule);
     quotas.forEach((q, i) => {
@@ -370,7 +415,15 @@ function draw(canvas, k, m, activity, detail, choosing) {
       right(value(q), 462, y - 6, 34, i ? alt : accent, 800);
       text(reset(q), 235, y + 24, 18, muted);
     });
-    mid("Codex", 117, 138, 24, ink, 800);
+    mid(
+      selected.model.length > 12 ? "Codex" : selected.model,
+      117,
+      138,
+      24,
+      ink,
+      800,
+      102,
+    );
     mid("Осталось", 117, 164, 16, muted, 600);
     rect(18, 219, 444, 1, rule);
     money(240);

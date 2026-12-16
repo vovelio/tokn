@@ -1,10 +1,10 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
-const { samples, simulate, merge, start } = vm.runInNewContext(
+const { samples, simulate, merge, start, recentModels } = vm.runInNewContext(
   ["samples.js", "model.js"]
     .map((f) => fs.readFileSync(__dirname + "/" + f, "utf8"))
-    .join("\n") + "\n;({samples,simulate,merge,start})",
+    .join("\n") + "\n;({samples,simulate,merge,start,recentModels})",
   { structuredClone },
 );
 const packets = ["desktop", "laptop"].map((n) =>
@@ -34,3 +34,18 @@ assert.equal(
   merge(tie.reverse(), start, [start, start]).balance.source,
   "desktop",
 );
+
+const track = recentModels();
+const sessions = run(0).sessions;
+assert.equal(track(sessions)[0].session.tool, "opencode");
+assert.equal(
+  track(sessions.map((s) => ({ ...s, observed: start + 5 })))[0].session.tool,
+  "opencode",
+);
+const updated = sessions.map((s) =>
+  s.tool === "codex" ? { ...s, tokens: 2000 } : s,
+);
+assert.equal(track(updated)[0].session.tool, "codex");
+assert.equal(track(updated.slice().reverse())[0].session.tool, "codex");
+assert.equal(track([]).length, 0);
+assert.equal(recentModels()(run(0, undefined, "many").sessions).length, 4);

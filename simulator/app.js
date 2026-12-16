@@ -1,20 +1,18 @@
 const el = (id) => document.getElementById(id);
-let choosing = false;
+let track = recentModels(),
+  pages = [],
+  selected = "all";
 function showTab(index) {
-  if (index === 2) choosing = !choosing;
-  else {
-    choosing = false;
-    detail = null;
-    activity = index === 1;
-  }
+  activity = index === 1;
+  detail = null;
+  selected = "all";
   render();
 }
-function chooseStyle(index) {
-  focusIndex = index;
-  choosing = false;
+function move(step) {
+  const i = pages.findIndex((p) => p.key === selected);
+  selected = pages[(i + step + pages.length) % pages.length].key;
+  detail = null;
   render();
-  cards[index].canvas.focus({ preventScroll: true });
-  cards[index].node.scrollIntoView({ block: "nearest" });
 }
 let detail = null;
 let packets = samples,
@@ -34,7 +32,6 @@ const cards = titles.map((title, k) => {
     '</button><button class="png">↓ PNG</button></div><div class="scroll"><div class="device"><canvas width="480" height="320" role="button" tabindex="0"></canvas></div></div>';
   const canvas = node.querySelector("canvas");
   node.querySelector(".open").onclick = () => {
-    choosing = false;
     focusIndex = focusIndex === k ? -1 : k;
     render();
   };
@@ -47,13 +44,11 @@ const cards = titles.map((title, k) => {
       "-" +
       (stopped.every((t) => t !== null && elapsed - t >= 30)
         ? "standby"
-        : choosing
-          ? "style"
-          : detail !== null
-            ? "quota"
-            : activity
-              ? "activity"
-              : "overview") +
+        : detail !== null
+          ? "quota"
+          : activity
+            ? "activity"
+            : "overview") +
       ".png";
     link.click();
   };
@@ -67,34 +62,49 @@ const cards = titles.map((title, k) => {
     }
     if (x < 0 || x >= 480 || y < 0 || y >= 320) return;
     if (y >= tabTop) {
-      showTab(Math.floor(x / tabWidth));
-      return;
-    }
-    if (choosing) {
-      if (y >= 48) chooseStyle(Math.floor((y - 48) / rowHeight));
+      const tab = Math.floor(x / tabWidth),
+        offset = x % tabWidth;
+      if (
+        tab === Number(activity) &&
+        pages.length > 1 &&
+        (offset < arrowWidth || offset >= tabWidth - arrowWidth)
+      ) {
+        move(offset < arrowWidth ? -1 : 1);
+      } else showTab(tab);
       return;
     }
     if (detail !== null) detail = null;
-    else if (!activity) detail = quotaAt(k, x, y);
+    else if (selected === "all" && y >= 48 && y < (activity ? 260 : 220)) {
+      const i =
+        activity &&
+        k === 3 &&
+        !pages.slice(1, 3).some((p) => p.session.model.length > 20)
+          ? Number(x >= 240)
+          : Number(y >= (activity ? 154 : 134));
+      if (pages[i + 1]) selected = pages[i + 1].key;
+    } else if (
+      !activity &&
+      pages.find((p) => p.key === selected)?.session?.tool === "codex"
+    )
+      detail = quotaAt(k, x, y);
     render();
   };
   canvas.onkeydown = (e) => {
     if (stopped.every((t) => t !== null && elapsed - t >= 30)) return;
     if (e.key === "Escape") {
-      choosing = false;
-      detail = null;
-      render();
+      showTab(+activity);
       return;
     }
-    if (e.key.toLowerCase() === "s") {
-      showTab(2);
+    if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
+      e.preventDefault();
+      move(e.key === "ArrowLeft" ? -1 : 1);
       return;
     }
-    if (choosing) {
-      if (["1", "2", "3", "4"].includes(e.key)) chooseStyle(Number(e.key) - 1);
-      return;
-    }
-    if (!activity && ["1", "2"].includes(e.key)) {
+    if (
+      !activity &&
+      pages.find((p) => p.key === selected)?.session?.tool === "codex" &&
+      ["1", "2"].includes(e.key)
+    ) {
       detail = Number(e.key) - 1;
       render();
       return;
@@ -126,6 +136,7 @@ const controls = devices.map((name, i) => {
     if (scene.value === "lost") scene.value = "base";
     stopped[i] = check.checked ? null : elapsed;
     if (check.checked) {
+      selected = "all";
       activity = false;
       detail = null;
     }
@@ -135,7 +146,8 @@ const controls = devices.map((name, i) => {
   return { check, state };
 });
 function restart() {
-  choosing = false;
+  selected = "all";
+  track = recentModels();
   detail = null;
   elapsed = scene.value === "lost" ? 31 : 0;
   stopped = scene.value === "lost" ? [0, 0] : [null, null];
@@ -158,11 +170,12 @@ el("view").innerHTML = ["Все", ...letters]
   .map((t) => "<button>" + t + "</button>")
   .join("");
 tabs("view", (i) => {
-  choosing = false;
   focusIndex = i - 1;
 });
 tabs("zoom", (i) => (zoom = i + 1));
-tabs("screen", showTab);
+Array.from(el("screen").children).forEach(
+  (button, i) => (button.onclick = () => showTab(i)),
+);
 scene.onchange = restart;
 el("reset").onclick = () => {
   scene.value = "base";
@@ -184,10 +197,19 @@ function render() {
     elapsed,
     stopped,
   );
+  for (const s of m.sessions) if (elapsed) s.observed = m.now;
+  const models = track(m.sessions);
+  pages = pagesFor(models);
+  if (!pages.some((p) => p.key === selected)) {
+    selected = "all";
+    detail = null;
+  }
+  m.recent = models.slice(0, 2).map((item) => item.session);
+  const page = pages.find((p) => p.key === selected);
   const offline = !m.connected.some(Boolean);
   if (offline) {
     detail = null;
-    choosing = false;
+
     activity = false;
   }
   for (const [id, index] of Object.entries({
@@ -226,14 +248,12 @@ function render() {
       "aria-label",
       titles[k] +
         " · " +
-        pageName(offline, choosing, activity, detail) +
-        (choosing
-          ? " · Выберите стиль клавишами 1–4"
-          : offline
-            ? ""
-            : " · S для смены стиля"),
+        pageName(offline, activity, detail) +
+        " · " +
+        page.title +
+        " · Стрелки для выбора модели",
     );
-    draw(canvas, k, m, activity, detail, choosing);
+    draw(canvas, k, m, activity, detail, page, pages.length);
   });
 }
 async function init() {
