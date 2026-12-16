@@ -11,6 +11,7 @@ import threading
 import time
 
 from .providers.codex import Codex
+from .providers.codex_activity import PRIORITY
 from .providers.opencode import OpenCode
 from .providers.polza import Polza
 from .transport import Sender
@@ -63,21 +64,27 @@ class Agent:
                              config.get("host", "tokn.local"), config.get("port", 80))
         self.quotas = []
         self.balances = []
-        self.sessions = list
+        self.codex = None
+        self.opencode_sessions = list
         self.jobs = []
 
         if config.get("codex_dir"):
             codex = Codex(Path(config["codex_dir"]).expanduser(), config.get("codex_account", "main"))
 
+            self.codex = codex
+
             def quotas():
                 self.quotas = codex.poll()
 
             self.jobs.append(("codex", quotas, 5))
+            if config.get("codex_socket"):
+                socket_path = Path(config["codex_socket"]).expanduser()
+                self.jobs.append(("codex-runtime", lambda: codex.refresh_runtime(socket_path), 3))
 
         if config.get("opencode_port") is not None:
             opencode = OpenCode(port=config["opencode_port"])
             self.jobs.append(("opencode", opencode.run, 5))
-            self.sessions = opencode.sessions
+            self.opencode_sessions = opencode.sessions
 
         if config.get("polza") is True:
             def balances():
@@ -92,10 +99,14 @@ class Agent:
 
     def tick(self):
         now = time.time()
+        sessions = self.opencode_sessions()
+        if self.codex:
+            sessions.extend(self.codex.sessions(now))
+        sessions.sort(key=lambda row: PRIORITY.index(row["state"]))
         return self.sender.tick({
             "quotas": [q for q in self.quotas if q["observed_at"] <= now < q["reset_at"]],
             "balances": [b for b in self.balances if b["observed_at"] <= now],
-            "sessions": self.sessions(),
+            "sessions": sessions[:6],
         })
 
     def run(self):
@@ -108,14 +119,30 @@ class Agent:
 
 def main():
     parser = argparse.ArgumentParser(description="TOKN Desktop Agent")
-    parser.add_argument("--stats", action="store_true", help="Show last local Polza statistics")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--activity", action="store_true", help="Inspect configured Codex rollouts locally")
+    mode.add_argument("--stats", action="store_true", help="Show last local Polza statistics")
     args = parser.parse_args()
     state = Path.home() / ".local/state/tokn"
     try:
         if args.stats:
             print((state / "polza.json").read_text(encoding="utf-8"))
             return
-        agent = Agent(Path.home() / ".config/tokn", state)
+        directory = Path.home() / ".config/tokn"
+        if args.activity:
+            config = json.loads((directory / "config.json").read_bytes())
+            if not config.get("codex_dir"):
+                parser.exit(1, "Set codex_dir first\n")
+            codex = Codex(Path(config["codex_dir"]).expanduser())
+            codex.poll()
+            if config.get("codex_socket"):
+                try:
+                    codex.refresh_runtime(Path(config["codex_socket"]).expanduser())
+                except Exception:
+                    logging.warning("Codex runtime unavailable, using rollout events")
+            print(json.dumps(codex.activity(time.time()), indent=2))
+            return
+        agent = Agent(directory, state)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         parser.exit(1, f"TOKN configuration or local data unavailable ({type(exc).__name__})\n")
     agent.run()

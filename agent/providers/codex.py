@@ -1,4 +1,4 @@
-"""Read explicitly selected Codex rollouts. Cache offsets and v1 metrics only."""
+"""Read explicitly selected Codex rollouts. Keep local timing separate from v1."""
 
 import json
 import re
@@ -6,6 +6,8 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+
+from .codex_activity import Activity, MAX_AGE, PRIORITY, runtime_states
 
 
 def _timestamp(value):
@@ -20,7 +22,7 @@ def _timestamp(value):
         return value
 
 
-def _measurements(event, account, now):
+def _measurements(event, account, stamp):
     if not isinstance(event, dict) or event.get("type") != "event_msg":
         return
     payload = event.get("payload")
@@ -28,9 +30,6 @@ def _measurements(event, account, now):
         return
     limits = payload.get("rate_limits")
     if not isinstance(limits, dict) or limits.get("limit_id") not in (None, "codex"):
-        return
-    stamp = _timestamp(event.get("timestamp"))
-    if stamp is None or not 0 < stamp <= now:
         return
     observed = int(stamp)
     for slot in ("primary", "secondary"):
@@ -60,6 +59,7 @@ class _Rollout:
     identity: tuple
     offset: int = 0
     modified: int = 0
+    activity: Activity = field(default_factory=Activity)
     latest: dict = field(default_factory=dict)
 
     def update(self, path, stat, account, now):
@@ -78,10 +78,17 @@ class _Rollout:
                     continue
                 if line.endswith(b"\n"):
                     self.offset = stream.tell()
-                if b"token_count" not in line:
+                if not any(tag in line for tag in (b"event_msg", b"turn_context", b"session_meta")):
                     continue
                 try:
-                    for stamp, row in _measurements(json.loads(line), account, now):
+                    event = json.loads(line)
+                    if not isinstance(event, dict):
+                        continue
+                    stamp = _timestamp(event.get("timestamp"))
+                    if stamp is None or not 0 < stamp <= now:
+                        continue
+                    self.activity.feed(event, stamp)
+                    for stamp, row in _measurements(event, account, stamp):
                         key = row["window_s"]
                         if key not in self.latest or stamp >= self.latest[key][0]:
                             self.latest[key] = stamp, row
@@ -97,11 +104,45 @@ class Codex:
         self.root = Path(root)
         self.account = account
         self._files = {}
+        self._activity = {}
+        self._runtime = (0, 0, {})
+
+    def refresh_runtime(self, path):
+        sampled = time.time()
+        try:
+            states = runtime_states(path, self._activity)
+        except Exception:
+            self._runtime = (0, 0, {})
+            raise
+        self._runtime = time.monotonic() + 10, sampled, states
+
+    def activity(self, now):
+        expires, sampled, states = self._runtime
+        if time.monotonic() >= expires:
+            states = {}
+        rows = []
+        for sid, row in self._activity.items():
+            state = states.get(sid) if row["last_activity"] <= sampled else None
+            if state == "idle" and row["state"] == "error":
+                state = None
+            if state not in ("permission", "running", "error") and not (
+                0 <= now - row["last_activity"] <= MAX_AGE
+            ):
+                continue
+            state = state or row["state"]
+            if state:
+                rows.append(dict(row, state=state))
+        return sorted(rows, key=lambda r: (PRIORITY.index(r["state"]), -r["last_activity"]))
+
+    def sessions(self, now):
+        return [{k: row[k] for k in ("id", "tool", "model", "state", "tokens")}
+                for row in self.activity(now)[:6]]
 
     def poll(self, now=None):
         now = time.time() if now is None else now
         files = {}
         latest = {}
+        activity = {}
         paths = [self.root] if self.root.is_file() else sorted(self.root.rglob("*.jsonl"))
         for path in paths:
             try:
@@ -117,10 +158,14 @@ class Codex:
             except OSError:
                 continue
             files[path] = log
+            item = log.activity
+            if item.sid and (item.sid not in activity or item.last > activity[item.sid].last):
+                activity[item.sid] = item
             for key, (stamp, row) in log.latest.items():
                 if key not in latest or stamp > latest[key][0]:
                     latest[key] = stamp, row
         self._files = files
+        self._activity = {sid: item.local() for sid, item in activity.items()}
         # Resolve conflicts before expiry so an older reading cannot revive a reset window.
         valid = [(stamp, row) for stamp, row in latest.values() if stamp <= now < row["reset_at"]]
         valid.sort(key=lambda pair: (-pair[0], pair[1]["window_s"]))
