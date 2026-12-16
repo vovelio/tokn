@@ -1,4 +1,6 @@
 use super::*;
+mod monitor;
+pub use monitor::monitor;
 use std::{
     collections::{BTreeMap, HashMap},
     io::{BufRead, BufReader, Seek, SeekFrom},
@@ -6,12 +8,18 @@ use std::{
 };
 type Records = BTreeMap<u64, (f64, Value)>;
 #[derive(Default)]
-pub struct Logs(HashMap<PathBuf, Log>);
+pub struct Logs {
+    files: BTreeMap<PathBuf, Log>,
+    runtime_due: Option<Instant>,
+    sampled: f64,
+    live: HashMap<String, &'static str>,
+}
 #[derive(Default)]
 struct Log {
     inode: (u64, u64),
     mtime: (i64, i64),
     offset: u64,
+    skipping: bool,
     quotas: Records,
     sid: Option<String>,
     turn: Option<String>,
@@ -164,6 +172,9 @@ impl Log {
     fn read(&mut self, path: &Path, a: &str, at: f64) -> Result<()> {
         let meta = fs::symlink_metadata(path)?;
         ensure!(meta.is_file());
+        // Events appended while another large file was scanned are already
+        // inside this file's length boundary. Use at least its observation time.
+        let at = at.max(wall_time());
         let inode = (meta.dev(), meta.ino());
         let mtime = (meta.mtime(), meta.mtime_nsec());
         if self.inode != inode
@@ -183,7 +194,8 @@ impl Log {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)?;
         file.seek(SeekFrom::Start(self.offset))?;
-        let mut r = BufReader::new(file);
+        // Bound this pass even when the writer is appending continuously.
+        let mut r = BufReader::with_capacity(64 * 1024, file.take(meta.len() - self.offset));
         let mut line = Vec::new();
         const MAX: u64 = 1024 * 1024;
         loop {
@@ -192,21 +204,20 @@ impl Log {
             if n == 0 {
                 break;
             }
-            if n == MAX && !line.ends_with(b"\n") {
-                let mut skipped = n;
-                while !line.ends_with(b"\n") {
-                    line.clear();
-                    let chunk = r.by_ref().take(MAX).read_until(b'\n', &mut line)?;
-                    if chunk == 0 {
-                        return Ok(());
-                    }
-                    skipped += chunk as u64
-                }
-                self.offset += skipped;
+            if self.skipping || (n == MAX && !line.ends_with(b"\n")) {
+                self.offset += n;
+                self.skipping = !line.ends_with(b"\n");
                 continue;
             }
             if line.ends_with(b"\n") {
                 self.offset += n
+            }
+            // Avoid building a JSON tree for large response items and tool outputs.
+            if ![b"event_msg".as_slice(), b"turn_context", b"session_meta"]
+                .iter()
+                .any(|tag| memchr::memmem::find(&line, tag).is_some())
+            {
+                continue;
             }
             if let Ok(v) = serde_json::from_slice(&line) {
                 self.feed(v, a, at)
@@ -223,6 +234,12 @@ pub fn wire(row: &Value) -> Value {
     }
     v
 }
+fn wall_time() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
 impl Logs {
     pub fn poll(
         &mut self,
@@ -230,13 +247,12 @@ impl Logs {
         a: &str,
         socket: Option<&Path>,
     ) -> (Vec<Value>, Vec<Value>) {
-        let at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs_f64();
-        let mut next = HashMap::new();
-        let mut latest = Records::new();
-        let mut sessions = HashMap::new();
+        let at = wall_time();
+        self.scan(root, a, at);
+        self.snapshot(socket, wall_time())
+    }
+    fn scan(&mut self, root: &Path, a: &str, at: f64) {
+        let mut next = BTreeMap::new();
         for entry in walkdir::WalkDir::new(root)
             .follow_root_links(false)
             .sort_by_file_name()
@@ -249,38 +265,72 @@ impl Logs {
             {
                 continue;
             }
-            let mut log = self.0.remove(path).unwrap_or_default();
+            let mut log = self.files.remove(path).unwrap_or_default();
             if log.read(path, a, at).is_err() {
                 continue;
             }
+            next.insert(path.to_owned(), log);
+        }
+        self.files = next;
+    }
+    fn snapshot(&mut self, socket: Option<&Path>, at: f64) -> (Vec<Value>, Vec<Value>) {
+        if let Some(path) = socket {
+            if self.runtime_due.is_none_or(|t| Instant::now() >= t) {
+                let known = self
+                    .files
+                    .values()
+                    .filter_map(|log| log.sid.as_deref())
+                    .collect();
+                self.sampled = at;
+                self.live = if self.files.is_empty() {
+                    HashMap::new()
+                } else {
+                    runtime(path, &known).unwrap_or_default()
+                };
+                self.runtime_due = Some(Instant::now() + Duration::from_secs(3));
+            }
+        } else {
+            self.live.clear();
+            self.runtime_due = None;
+        }
+        let mut latest = Records::new();
+        let mut sessions = HashMap::new();
+        for log in self.files.values() {
             for (&window, (stamp, row)) in &log.quotas {
                 if latest.get(&window).is_none_or(|(t, _)| t < stamp) {
                     latest.insert(window, (*stamp, row.clone()));
                 }
             }
             if let Some(sid) = &log.sid {
-                let row = json!({"id":sid,"tool":"codex","model":log.model.as_deref().unwrap_or("unknown"),"state":log.state,"tokens":log.tokens,"started_at":log.started,"last_activity":log.last as u64,"completed_at":log.ended,"outcome":log.outcome});
-                let pair = sessions.entry(sid.clone()).or_insert((0.0, Value::Null));
-                if pair.0 <= log.last {
-                    *pair = (log.last, row)
+                if !self.live.contains_key(sid) && at - log.last.floor() > 300.0 {
+                    continue;
                 }
+                // Equal timestamps keep the first file in lexical order, like Python.
+                if sessions
+                    .get(sid)
+                    .is_some_and(|(stamp, _)| *stamp >= log.last)
+                {
+                    continue;
+                }
+                let row = json!({"id":sid,"tool":"codex","model":log.model.as_deref().unwrap_or("unknown"),"state":log.state,"tokens":log.tokens,"started_at":log.started,"last_activity":log.last as u64,"completed_at":log.ended,"outcome":log.outcome});
+                sessions.insert(sid.clone(), (log.last, row));
             }
-            next.insert(path.to_owned(), log);
         }
-        self.0 = next;
         let mut q: Vec<_> = latest
             .into_values()
             .filter(|(_, r)| r["reset_at"].as_u64().unwrap_or(0) > at as u64)
             .collect();
         q.sort_by(|x, y| y.0.total_cmp(&x.0));
-        let live = socket
-            .filter(|_| !sessions.is_empty())
-            .and_then(|p| runtime(p, &sessions).ok())
-            .unwrap_or_default();
         let mut active = Vec::new();
         for (sid, (last, mut row)) in sessions {
-            let st = live.get(&sid).copied();
-            if at - last > 300.0 && matches!(st, None | Some("idle")) {
+            let st = self
+                .live
+                .get(&sid)
+                .copied()
+                .filter(|_| last <= self.sampled);
+            if !(0.0..=300.0).contains(&(at - (last as u64) as f64))
+                && matches!(st, None | Some("idle"))
+            {
                 continue;
             }
             if let Some(s) = st {
@@ -304,7 +354,7 @@ impl Logs {
 }
 fn runtime(
     path: &Path,
-    known: &HashMap<String, (f64, Value)>,
+    known: &std::collections::HashSet<&str>,
 ) -> Result<HashMap<String, &'static str>> {
     use tungstenite::{Message, WebSocket};
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -354,7 +404,7 @@ fn runtime(
         .take(100)
         .enumerate()
     {
-        let Some(sid) = id(raw).filter(|s| known.contains_key(s)) else {
+        let Some(sid) = id(raw).filter(|s| known.contains(s.as_str())) else {
             continue;
         };
         let v = rpc(&mut ws, i + 3, "thread/read", json!({"threadId":raw}))?;
@@ -465,7 +515,7 @@ fn local_status_only_for_known_threads() -> Result<()> {
         }
     });
     let sid = alias("cx", "local");
-    let states = runtime(&socket, &HashMap::from([(sid.clone(), (0., Value::Null))]))?;
+    let states = runtime(&socket, &std::collections::HashSet::from([sid.as_str()]))?;
     handler.join().unwrap();
     assert_eq!(states[&sid], "permission");
     Ok(())
