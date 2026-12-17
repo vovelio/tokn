@@ -2,6 +2,8 @@
 #include <cassert>
 #include <vector>
 #include "display.h"
+#include "core/receiver.h"
+#include <cstring>
 
 using Bytes = std::vector<uint8_t>;
 struct Recorder final : PanelBus {
@@ -68,7 +70,12 @@ int main() {
     assert(bus.commands.at(2) == Bytes({0x3a,0x66}));
     assert(bus.commands.at(3) == Bytes({0x36,0x28}));
     bus.commands.clear();
-    showTestPattern();
+    tokn::Config config{};
+    tokn::Receiver receiver(config,"");
+    tokn::View view;
+    receiver.view(view,0,0);
+    updateDisplay(view);
+    assert(strstr(lv_label_get_text(lv_obj_get_child(lv_scr_act(),0)), "DEMO"));
     lv_refr_now(nullptr);
     assert(!bus.active && bus.commands.size() == 16 * 3);
     for (unsigned i = 0; i < 16; ++i) {
@@ -83,4 +90,17 @@ int main() {
     for (const auto &cmd : bus.commands)
         if (cmd.front() == 0x2c) bytes += cmd.size() - 1;
     assert(!bus.active && bytes > 0 && bytes < 480 * 320 * 3);
+    view = {};
+    view.waiting = true;
+    updateDisplay(view);
+    assert(lv_obj_get_child_cnt(lv_scr_act()) == 1);
+    auto *summary = lv_obj_get_child(lv_scr_act(),0);
+    assert(strstr(lv_label_get_text(summary),"WAITING"));
+    view.waiting = false;
+    view.sources[0] = {1,1000,0,true};
+    updateDisplay(view);
+    assert(strstr(lv_label_get_text(summary),"LIVE"));
+    assert(strstr(lv_label_get_text(summary),"ON  1s"));
+    lv_tick_inc(1100);
+    lv_timer_handler();
 }

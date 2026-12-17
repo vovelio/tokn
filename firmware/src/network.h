@@ -1,0 +1,10 @@
+#pragma once
+#include "core/receiver.h"
+
+namespace tokn {
+// Local provisioning API. Changes take effect after restart.
+bool saveConfig(const Config &config);
+bool clearConfig();
+void startNetwork();
+void pollNetwork(View &view);
+} // namespace tokn

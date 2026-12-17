@@ -3,4 +3,6 @@
 #include "touch.h"
 
 void startDisplay(Ili9488 &panel, Touch &touch);
-void showTestPattern();
+
+namespace tokn { struct View; }
+void updateDisplay(const tokn::View &view);
