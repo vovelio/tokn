@@ -54,7 +54,8 @@ fn model(s: &str) -> String {
 fn id(v: &Value) -> Option<String> {
     Some(alias(
         "cx",
-        v.as_str().filter(|s| (1..=256).contains(&s.len()))?,
+        v.as_str()
+            .filter(|s| (1..=256).contains(&s.chars().count()))?,
     ))
 }
 fn time_field(v: &Value, max: u64) -> Option<u64> {
@@ -276,13 +277,13 @@ impl Logs {
     fn snapshot(&mut self, socket: Option<&Path>, at: f64) -> (Vec<Value>, Vec<Value>) {
         if let Some(path) = socket {
             if self.runtime_due.is_none_or(|t| Instant::now() >= t) {
-                let known = self
+                let known: std::collections::HashSet<_> = self
                     .files
                     .values()
                     .filter_map(|log| log.sid.as_deref())
                     .collect();
                 self.sampled = at;
-                self.live = if self.files.is_empty() {
+                self.live = if known.is_empty() {
                     HashMap::new()
                 } else {
                     runtime(path, &known).unwrap_or_default()
@@ -481,6 +482,8 @@ mod tests {
     #[test]
     fn sanitize() {
         assert_eq!(model("custom-project"), "unknown");
+        assert!(id(&json!("я".repeat(256))).is_some());
+        assert!(id(&json!("я".repeat(257))).is_none());
         assert_eq!(stamp(&json!("2027-01-15T08:00:00Z")), Some(1800000000.0));
     }
 }

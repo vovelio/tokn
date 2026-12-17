@@ -1,3 +1,4 @@
+mod cli;
 mod codex;
 mod opencode;
 mod polza;
@@ -116,57 +117,23 @@ impl Data {
         json!({"sessions":sessions,"quotas":quotas,"balances":balances})
     }
 }
-fn run() -> Result<()> {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    ensure!(args.len() <= 1);
-    let cmd = args.first().map(String::as_str).unwrap_or("");
-    if matches!(cmd, "--help" | "-h") {
-        println!("tokn [--stats | --activity | --version]");
-        return Ok(());
-    }
-    if cmd == "--version" {
-        println!("tokn {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
-    }
-    let home = PathBuf::from(std::env::var_os("HOME").context("HOME")?);
-    let expand = |p: PathBuf| match p.strip_prefix("~") {
-        Ok(s) => home.join(s),
-        Err(_) => p,
-    };
+fn serve(home: &Path) -> Result<()> {
     let dir = home.join(".config/tokn");
     let state = home.join(".local/state/tokn");
-    if cmd == "--stats" {
-        println!("{}", fs::read_to_string(state.join("polza.json"))?);
-        return Ok(());
-    }
-    ensure!(cmd.is_empty() || cmd == "--activity");
     let mut c: Config = serde_json::from_slice(&fs::read(dir.join("config.json"))?)?;
-    let cx = c.codex_dir.take().map(expand);
-    let socket = c.codex_socket.take().map(expand);
-    let mut logs = codex::Logs::default();
-    if cmd == "--activity" {
-        let (_, a) = logs.poll(&cx.context("codex_dir")?, "main", socket.as_deref());
-        println!("{}", serde_json::to_string_pretty(&a)?);
-        return Ok(());
-    }
+    let cx = c.codex_dir.take().map(|p| cli::expand(home, &p));
+    let socket = c.codex_socket.take().map(|p| cli::expand(home, &p));
     fs::DirBuilder::new()
         .mode(0o700)
         .recursive(true)
         .create(&state)?;
+    let guard = cli::lock(&state)?;
     let sender = transport::Sender::new(&c, state.clone(), secret(dir.join("pairing.key"))?)?;
     let data = Shared::default();
     if let Some(root) = cx {
         let a = account(c.codex_account)?;
         let out = data.clone();
-        thread::spawn(move || loop {
-            let (q, rows) = logs.poll(&root, &a, socket.as_deref());
-            {
-                let mut d = out.lock().unwrap();
-                d.quotas = q;
-                d.cx = rows.iter().take(6).map(codex::wire).collect();
-            }
-            sleep(5)
-        });
+        thread::spawn(move || codex::monitor(root, a, socket, out));
     }
     if let Some(p) = c.opencode_port {
         ensure!(p > 0);
@@ -178,12 +145,15 @@ fn run() -> Result<()> {
         let out = data.clone();
         thread::spawn(move || polza::run(dir, state, a, out));
     }
-    sender.run(data);
+    sender.run(data, guard);
     Ok(())
 }
 fn main() {
-    if run().is_err() {
-        eprintln!("TOKN: check arguments, configuration, file permissions and local state");
+    if let Err(error) = cli::run() {
+        eprintln!("TOKN: {error}");
         std::process::exit(1)
     }
 }
+
+#[cfg(test)]
+mod parity;

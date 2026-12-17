@@ -2,6 +2,7 @@ use super::*;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use std::fs::File;
+use std::os::unix::fs::FileExt;
 
 fn valid(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit())
@@ -45,25 +46,30 @@ pub struct Sender {
     dir: PathBuf,
     boot: Option<String>,
 }
+pub fn endpoint(c: &Config) -> Result<String> {
+    let host = c.host.as_deref().unwrap_or("tokn.local");
+    ensure!(matches!(c.source.as_str(), "desktop" | "laptop"));
+    ensure!(
+        !host.is_empty()
+            && host
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || b".:-".contains(&ch))
+    );
+    let host = if host.contains(':') {
+        format!("[{}]", host.parse::<std::net::Ipv6Addr>()?)
+    } else {
+        host.to_string()
+    };
+    let port = c.port.unwrap_or(80);
+    ensure!(port > 0);
+    Ok(format!("http://{host}:{port}/v1"))
+}
 impl Sender {
     pub fn new(c: &Config, dir: PathBuf, key: Vec<u8>) -> Result<Self> {
-        let host = c.host.as_deref().unwrap_or("tokn.local");
-        ensure!(matches!(c.source.as_str(), "desktop" | "laptop") && key.len() == 32);
-        ensure!(
-            !host.is_empty()
-                && host
-                    .bytes()
-                    .all(|ch| ch.is_ascii_alphanumeric() || b".:-".contains(&ch))
-        );
-        let host = if host.contains(':') {
-            format!("[{}]", host.parse::<std::net::Ipv6Addr>()?)
-        } else {
-            host.to_string()
-        };
-        let port = c.port.unwrap_or(80);
-        ensure!(port > 0);
+        ensure!(key.len() == 32);
+        let url = endpoint(c)?;
         Ok(Self {
-            url: format!("http://{host}:{port}/v1"),
+            url,
             source: c.source.clone(),
             dir,
             key,
@@ -71,6 +77,7 @@ impl Sender {
         })
     }
     fn send(&mut self, metrics: &Value) -> Result<()> {
+        let metrics = project(metrics)?;
         for _ in 0..2 {
             let http = ureq::AgentBuilder::new()
                 .redirects(0)
@@ -111,14 +118,23 @@ impl Sender {
         }
         anyhow::bail!("rejected")
     }
-    pub fn run(mut self, data: Shared) {
+    pub fn run(mut self, data: Shared, guard: File) {
+        let mut delivery = None;
         let mut last = Value::Null;
         let mut due = Instant::now();
         let mut delay = 1;
         loop {
             let packet = data.lock().unwrap().snapshot();
             if packet != last || Instant::now() >= due {
-                if self.send(&packet).is_ok() {
+                let accepted = self.send(&packet).is_ok();
+                if delivery != Some(accepted)
+                    && guard
+                        .write_all_at(if accepted { b"1" } else { b"0" }, 0)
+                        .is_ok()
+                {
+                    delivery = Some(accepted);
+                }
+                if accepted {
                     last = packet;
                     delay = 1;
                     due = Instant::now() + Duration::from_secs(10);
@@ -155,5 +171,98 @@ fn persistence() -> Result<()> {
     assert_eq!(reserve(d.path(), "desktop", &"b".repeat(32))?, 1);
     fs::write(d.path().join("desktop.json"), "broken")?;
     assert!(reserve(d.path(), "desktop", &boot).is_err());
+    Ok(())
+}
+
+// Keep local diagnostics, expense statistics and task timings off the v1 wire,
+// even when a collector starts attaching them to its local records.
+fn project(metrics: &Value) -> Result<Value> {
+    let mut packet = json!({});
+    let mut ids = std::collections::HashSet::new();
+    for (group, limit, keys) in [
+        (
+            "sessions",
+            6,
+            &["id", "tool", "model", "state", "tokens"][..],
+        ),
+        (
+            "quotas",
+            8,
+            &[
+                "provider",
+                "account",
+                "window_s",
+                "used_pct",
+                "reset_at",
+                "observed_at",
+            ],
+        ),
+        (
+            "balances",
+            2,
+            &["provider", "account", "available_kopecks", "observed_at"],
+        ),
+    ] {
+        let rows = metrics[group].as_array().context("missing group")?;
+        ensure!(rows.len() <= limit);
+        let mut clean = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut item = json!({});
+            for &key in keys {
+                let v = row.get(key).context("missing field")?;
+                let valid = match key {
+                    "tool" => matches!(v.as_str(), Some("codex" | "opencode")),
+                    "state" => matches!(
+                        v.as_str(),
+                        Some("running" | "permission" | "idle" | "error")
+                    ),
+                    "provider" | "account" | "model" | "id" => v.as_str().is_some_and(|s| {
+                        (1..=48).contains(&s.len())
+                            && !s.contains(['/', '\\'])
+                            && !s.chars().any(char::is_control)
+                    }),
+                    "tokens" => v.is_null() || v.is_u64(),
+                    "window_s" => v.as_u64().is_some_and(|x| x > 0),
+                    "used_pct" => v.as_f64().is_some_and(|x| (0.0..=100.0).contains(&x)),
+                    "available_kopecks" => v.is_i64(),
+                    _ => v.is_u64(),
+                };
+                ensure!(valid, "invalid field");
+                item[key] = v.clone();
+            }
+            if group == "sessions" {
+                ensure!(ids.insert(row["id"].as_str().context("id")?));
+            }
+            clean.push(item);
+        }
+        packet[group] = Value::Array(clean);
+    }
+    Ok(packet)
+}
+
+#[test]
+fn only_v1_fields() -> Result<()> {
+    let mut sample: Value = serde_json::from_slice(include_bytes!("../../examples/desktop.json"))?;
+    sample["sessions"][0]["started_at"] = json!(123);
+    sample["balances"][0]["spending"] = json!(1);
+    sample["quotas"][0]["path"] = json!("private");
+    let clean = project(&sample)?;
+    assert_eq!(clean.as_object().unwrap().len(), 3);
+    for forbidden in ["started_at", "spending", "private", "boot_id"] {
+        assert!(!clean.to_string().contains(forbidden));
+    }
+    let mut invalid = sample.clone();
+    invalid["sessions"][0]["model"] = json!("/private");
+    assert!(project(&invalid).is_err());
+    invalid = sample.clone();
+    invalid["sessions"][0]["tokens"] = Value::Null;
+    assert!(project(&invalid).is_ok());
+    invalid["sessions"]
+        .as_array_mut()
+        .unwrap()
+        .push(sample["sessions"][0].clone());
+    assert!(project(&invalid).is_err());
+    sample["quotas"][0]["used_pct"] = json!(101);
+    assert!(project(&sample).is_err());
     Ok(())
 }
