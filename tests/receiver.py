@@ -71,6 +71,8 @@ def validate(packet):
 
 
 class Receiver:
+    validate = staticmethod(validate)
+
     def __init__(self, wall=time.time, monotonic=time.monotonic):
         self.wall = wall
         self.monotonic = monotonic
@@ -93,7 +95,7 @@ class Receiver:
             expected = hmac.digest(KEYS[source], body, "sha256").hex()
             if not hmac.compare_digest(expected, signature):
                 return 401
-            validate(packet)
+            self.validate(packet)
         except (ValueError, KeyError, TypeError, RecursionError):
             return 400
         previous = self.latest.get(source)

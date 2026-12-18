@@ -72,6 +72,8 @@ int main() {
     // P1 and exact bytes from CHATS.md.
     r.view(v, ms, now);
     assert(v.waiting && !v.demo);
+    // An unnegotiated 1.1 packet cannot consume a v1 sequence number.
+    post(readFile("v1.1/desktop.json"), Desktop, 400);
     post(laptop, Laptop, 204);
     assert(r.accept(desktop.data(), desktop.size(),
                     "ea77e79eb689e135e408d05e62d7a5358dbab18ed9d075bef890de7e65e5f338", ms,
