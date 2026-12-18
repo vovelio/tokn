@@ -132,6 +132,12 @@ impl Logs {
 
 pub fn monitor(root: PathBuf, account: String, socket: Option<PathBuf>, out: Shared) {
     let root = std::path::absolute(&root).unwrap_or(root);
+    // Match canonical watcher paths (e.g. /private/var on macOS) while
+    // preserving the final component for symlink rejection and rotation.
+    let root = match (root.parent(), root.file_name()) {
+        (Some(parent), Some(name)) => parent.canonicalize().map(|p| p.join(name)).unwrap_or(root),
+        _ => root,
+    };
     let mut logs = Logs::default();
     let mut watch = None;
     let mut update = Update::Scan;

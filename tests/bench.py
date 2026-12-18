@@ -14,8 +14,8 @@ import zipfile
 from receiver import Handler, KEYS, Receiver
 
 HERE = Path(__file__).resolve().parent
-RUST = "c33ea35c197ace45892ee96c877d66dba2ddba7a"
-UI = "506c72bf9db4ec7f90343a44efe8dce47c6e9d27"
+RUST = UI = subprocess.check_output(
+    ["git", "rev-parse", "HEAD"], cwd=HERE.parent, text=True).strip()
 
 
 def archive(root, revision, *paths):

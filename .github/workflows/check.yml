@@ -10,6 +10,24 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s tests -v
+      - run: node simulator/model.test.cjs
+      - run: python3 -m unittest discover -s agent/tests -v
+      - run: python3 tests/e2e_agent.py -v
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install platformio==6.1.18
+      - run: pio run -d firmware -e tokn-s3
+      - run: cmake -S firmware/tests -B firmware/.pio/host && cmake --build firmware/.pio/host --parallel 4
+      - run: ctest --test-dir firmware/.pio/host --output-on-failure
+      - run: cargo build --locked --manifest-path agent/Cargo.toml
+      - run: python3 firmware/tests/rust_smoke.py agent/target/debug/tokn firmware/.pio/host/receiver
   linux-agent:
     runs-on: ubuntu-latest
     steps:

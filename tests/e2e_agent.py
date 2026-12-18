@@ -91,7 +91,10 @@ class AgentTest(Loopback):
                 for field in ("observed_at", "reset_at"):
                     if field in row:
                         row[field] += now - 1800000001
-            agent.sessions = sample["sessions"].copy
+            from unittest.mock import Mock
+            agent.codex = Mock()
+            agent.codex.sessions.return_value = [s for s in sample["sessions"] if s["tool"] == "codex"]
+            agent.opencode_sessions = [s for s in sample["sessions"] if s["tool"] == "opencode"].copy
             agent.quotas = sample["quotas"]
             agent.balances = sample["balances"]
             self.assertTrue(agent.tick())
