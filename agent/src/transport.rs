@@ -266,3 +266,89 @@ fn only_v1_fields() -> Result<()> {
     assert!(project(&sample).is_err());
     Ok(())
 }
+
+// Contract prototype. Never select a draft format in the shipping sender.
+#[cfg(test)]
+mod contract_v11 {
+    use super::*;
+
+    fn encode(input: &Value, boot_reply: &Value) -> Result<Vec<u8>> {
+        let mut base = project(input)?;
+        for name in ["boot_id", "source", "seq", "sent_at"] {
+            base[name] = input[name].clone();
+        }
+        base["v"] = json!(1);
+        let fallback = serde_json::to_vec(&base)?;
+        ensure!(fallback.len() <= 4096);
+        if boot_reply["max_minor"].as_u64().unwrap_or(0) < 1 {
+            return Ok(fallback);
+        }
+        base["minor"] = json!(1);
+        if let Some(flag) = input["sessions_truncated"].as_bool() {
+            base["sessions_truncated"] = json!(flag);
+        }
+        for (group, fields) in [
+            (
+                "activity",
+                "id run_id last_activity_at started_at completed_at outcome duration_ms",
+            ),
+            ("recent_models", "tool model active_at"),
+            (
+                "spending",
+                "account key_alias kind start_at end_at spent_kopecks observed_at",
+            ),
+            ("integrations", "service state checked_at retry_at"),
+        ] {
+            if let Some(rows) = input[group].as_array() {
+                base[group] = Value::Array(
+                    rows.iter()
+                        .map(|row| {
+                            let mut item = json!({});
+                            for key in fields.split_whitespace() {
+                                if let Some(v) = row.get(key) {
+                                    item[key] = v.clone();
+                                }
+                            }
+                            item
+                        })
+                        .collect(),
+                );
+            }
+        }
+        let bytes = serde_json::to_vec(&base)?;
+        Ok(if bytes.len() <= 4096 { bytes } else { fallback })
+    }
+
+    #[test]
+    fn exact_bytes_and_downgrade() -> Result<()> {
+        for (offset, raw, expected) in [
+            (
+                0u8,
+                include_bytes!("../../examples/v1.1/desktop.json").as_slice(),
+                "dc9b7749a1bd27556b32cf22a6de3b0306cc67bbcc400cdfff0eccf224a9ee9c",
+            ),
+            (
+                32,
+                include_bytes!("../../examples/v1.1/laptop.json").as_slice(),
+                "5264f96b0fc96e93b590d8f37f6787919a7bb4461bc6de99598f30aec96f5a2e",
+            ),
+        ] {
+            let mut input: Value = serde_json::from_slice(raw)?;
+            input["spending"][0]["private"] = json!("synthetic-only");
+            let reply = json!({"max_minor":1});
+            let body = encode(&input, &reply)?;
+            assert_eq!(body, raw);
+            assert_eq!(
+                signature(&(offset..offset + 32).collect::<Vec<_>>(), &body),
+                expected
+            );
+            let legacy = encode(&input, &json!({}))?;
+            let old: Value = serde_json::from_slice(&legacy)?;
+            assert_eq!(old.as_object().unwrap().len(), 8);
+            assert_eq!(old["sessions"], input["sessions"]);
+            input["activity"][0]["run_id"] = json!("x".repeat(4096));
+            assert_eq!(encode(&input, &reply)?, legacy);
+        }
+        Ok(())
+    }
+}
