@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  />
+  <title>TOKN · Симулятор</title
+  ><link rel="stylesheet" href="fonts.css" /><link
+    rel="stylesheet"
+    href="style.css"
+  />
+  <header>
+    <h1>
+      <b><i></i>TOKN</b> Симулятор
+    </h1>
+    <nav aria-label="Концепция" id="view"></nav>
+    <nav aria-label="Масштаб" id="zoom">
+      <button>1:1</button><button>2:1</button>
+    </nav>
+  </header>
+  <main>
+    <section>
+      <nav id="screen" aria-label="Экран">
+        <button>Обзор</button><button>Активность</button>
+      </nav>
+      <label
+        >Сценарий<select id="scene">
+          <option value="base">Из примеров</option>
+          <option value="many">Четыре модели</option>
+          <option value="low">Малый остаток</option>
+          <option value="zero">Лимиты исчерпаны</option>
+          <option value="long">Длинные значения</option>
+          <option value="empty">Нет данных</option>
+          <option value="lost">Нет связи</option>
+        </select></label
+      >
+      <div id="agents"></div>
+    </section>
+    <aside>
+      <strong id="clock"></strong><button data-add="1">+1 с</button
+      ><button data-add="31">+31 с</button
+      ><button data-add="301">+5 мин 1 с</button
+      ><button data-add="7200">+2 ч</button><button id="reset">Сбросить</button
+      ><span id="hint" role="status"></span>
+    </aside>
+    <div id="grid"></div>
+    <footer>
+      480 × 320 px · Стрелки внизу листают модели. Нажмите по центру вкладки для
+      возврата к «Все». Нажмите на лимит для подробностей. Отключённый источник
+      исчезнет через 30 с тестового времени.
+    </footer>
+  </main>
+  <script src="samples.js"></script>
+  <script src="model.js"></script>
+  <script src="navigation.js"></script>
+  <script src="terminal.js"></script>
+  <script src="draw.js"></script>
+  <script src="app.js"></script>
+</html>
