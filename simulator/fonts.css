@@ -1,0 +1,33 @@
+@font-face {
+  font-family: Man;
+  font-weight: 100 900;
+  src: url(fonts/manrope-latin-wght-normal.woff2);
+}
+@font-face {
+  font-family: Man;
+  font-weight: 100 900;
+  src: url(fonts/manrope-cyrillic-wght-normal.woff2);
+  unicode-range: U+0400-04FF, U+2116, U+20BD;
+}
+@font-face {
+  font-family: Golos;
+  font-weight: 100 900;
+  src: url(fonts/golos-text-latin-wght-normal.woff2);
+}
+@font-face {
+  font-family: Golos;
+  font-weight: 100 900;
+  src: url(fonts/golos-text-cyrillic-wght-normal.woff2);
+  unicode-range: U+0400-04FF, U+2116, U+20BD;
+}
+@font-face {
+  font-family: Plex;
+  font-weight: 100 900;
+  src: url(fonts/ibm-plex-mono-latin-500-normal.woff2);
+}
+@font-face {
+  font-family: Plex;
+  font-weight: 100 900;
+  src: url(fonts/ibm-plex-mono-cyrillic-500-normal.woff2);
+  unicode-range: U+0400-04FF, U+2116, U+20BD;
+}

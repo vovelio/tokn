@@ -1,0 +1,13 @@
+[Unit]
+Description=TOKN desktop agent
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/tokn
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
