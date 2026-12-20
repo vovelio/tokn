@@ -1,14 +1,8 @@
 #pragma once
-
 namespace board {
-constexpr int width = 480;
-constexpr int height = 320;
-constexpr int rows = 20;
-constexpr bool rotated180 = false;
-
-// Only H1 can supply a pin map. No default SPI bus or LED connection.
-constexpr int unset = -1;
-constexpr int sck = unset, mosi = unset, cs = unset, dc = unset, rst = unset;
-constexpr int touchClk = unset, touchDin = unset, touchDo = unset;
-constexpr int touchCs = unset, touchIrq = unset, led = unset;
+// YD-ESP32-23 2022-V1.3, T05 harness. LED wired directly to 3V3.
+constexpr int width = 480, height = 320, rows = 20;
+constexpr bool rotated180 = true;
+constexpr int sck = 12, mosi = 11, cs = 10, dc = 9, rst = 7;
+constexpr int touchClk = 15, touchDin = 17, touchDo = 18, touchCs = 16, touchIrq = 8;
 }
