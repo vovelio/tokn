@@ -1,12 +1,19 @@
 #include "portal.h"
 #include "network.h"
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+#include <cctype>
+#include <cerrno>
+#ifdef ARDUINO
 #include <WiFi.h>
+#include <esp_system.h>
+#include <mbedtls/platform_util.h>
+#endif
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <fcntl.h>
-#include <esp_system.h>
-#include <mbedtls/platform_util.h>
 
 namespace tokn {
 namespace {
@@ -37,11 +44,14 @@ Config pending{};
 char request[2560], response[3072];
 size_t received, queued, sent;
 
+#ifdef ARDUINO
 void randomHex(char *dst, size_t count) {
     for (size_t i = 0; i < count; ++i)
         dst[i] = "0123456789abcdef"[esp_random() & 15];
     dst[count] = 0;
 }
+
+#endif
 
 void drop() {
     if (peer >= 0)
@@ -156,6 +166,8 @@ void handle() {
         strcmp(confirm, "&confirm=yes"))
         return drop();
     *pass = *confirm = 0;
+    memset(pending.ssid, 0, sizeof pending.ssid);
+    memset(pending.password, 0, sizeof pending.password);
     if (!decode(pending.ssid, sizeof pending.ssid, ssid + 6) || !pending.ssid[0] ||
         !decode(pending.password, 64, pass + 6) || strlen(pending.password) < 8)
         return reply("400 Bad Request", "Проверьте длину имени сети и пароля в байтах.");
@@ -167,6 +179,7 @@ void handle() {
 }
 } // namespace
 
+#ifdef ARDUINO
 const char *portalPassword() { return password; }
 
 void stopPortal() {
@@ -249,4 +262,5 @@ void pollPortal() {
     if (sent == queued)
         drop();
 }
+#endif
 } // namespace tokn

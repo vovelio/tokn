@@ -74,6 +74,7 @@ bool clearConfig() {
     return ok;
 }
 
+bool configured() { return config.version == 1; }
 void startNetwork() {
     char boot[33]{};
     if (loadConfig()) {

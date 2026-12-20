@@ -6,7 +6,8 @@
 class SpiPanel final : public PanelBus {
     SPIClass spi{FSPI};
     SPISettings settings{TOKN_SPI_HZ, MSBFIRST, SPI_MODE0};
-public:
+
+  public:
     uint32_t pixels = 0, transfers = 0, transferUs = 0;
     void begin() {
         for (int pin : {board::touchCs, board::cs, board::rst, board::dc}) {
@@ -26,11 +27,13 @@ public:
         spi.write(command);
         digitalWrite(board::dc, HIGH);
         writing = command == 0x2c;
-        if (writing) started = micros();
+        if (writing)
+            started = micros();
     }
     void data(const uint8_t *bytes, size_t count) override {
         spi.writeBytes(bytes, count);
-        if (writing) pixels += count / 3;
+        if (writing)
+            pixels += count / 3;
     }
     void endCommand() override {
         digitalWrite(board::cs, HIGH);
@@ -41,7 +44,8 @@ public:
         }
     }
     void waitMs(unsigned ms) override { delay(ms); }
-private:
+
+  private:
     bool writing = false;
     uint32_t started = 0;
 };
