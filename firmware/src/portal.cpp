@@ -283,8 +283,14 @@ bool startPortal() {
     if (server >= 0)
         return true;
     WiFi.persistent(false);
-    if (!WiFi.mode(WIFI_AP_STA))
+    auto fail = [](const char *step) {
+        Serial.printf("TOKN setup failed=%s errno=%d heap=%u largest=%u\n",
+                      step, errno, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+        stopPortal();
         return false;
+    };
+    if (!WiFi.mode(WIFI_AP_STA))
+        return fail("radio");
     randomHex(password, 16);
     randomHex(token, 32);
     pending.version = pending.paired[0] = pending.paired[1] = 1;
@@ -293,13 +299,17 @@ bool startPortal() {
     addr.sin_family = AF_INET;
     addr.sin_port = htons(80);
     addr.sin_addr.s_addr = inet_addr("192.168.4.1");
+    if (!WiFi.softAP("TOKN-Setup", password, 1, 0, 1))
+        return fail("softAP");
     server = socket(AF_INET, SOCK_STREAM, 0);
-    if (server < 0 || !WiFi.softAP("TOKN-Setup", password, 1, 0, 1) ||
-        fcntl(server, F_SETFL, O_NONBLOCK) || bind(server, (sockaddr *)&addr, sizeof addr) ||
-        listen(server, 2)) {
-        stopPortal();
-        return false;
-    }
+    if (server < 0)
+        return fail("socket");
+    if (fcntl(server, F_SETFL, O_NONBLOCK) < 0)
+        return fail("nonblock");
+    if (bind(server, (sockaddr *)&addr, sizeof addr) < 0)
+        return fail("bind");
+    if (listen(server, 2) < 0)
+        return fail("listen");
     saved = false;
     started = millis();
     beginScan();
