@@ -82,10 +82,15 @@ struct Card {
 Card cards[14]{};
 unsigned count, selected;
 bool waiting;
+int approval = -1;
+lv_obj_t *durationLabel = nullptr;
+uint64_t sessionStartMs, lastSeconds;
+
 void syncCards(const tokn::View &v) {
     Card old = cards[selected];
     count = selected = 0;
     waiting = v.waiting;
+    approval = -1;
     for (Flag tool : {Codex, OpenCode}) {
         if (!on(tool))
             continue;
@@ -93,6 +98,8 @@ void syncCards(const tokn::View &v) {
         for (const auto &session : v.sessions) {
             if (strcmp(session.tool, tool == Codex ? "codex" : "opencode"))
                 continue;
+            if (approval < 0 && !strcmp(session.state, "permission"))
+                approval = int(count);
             auto &c = cards[count++];
             c.tool = tool;
             c.source = session.source;
@@ -137,6 +144,11 @@ void input(lv_event_t *e) {
     }
     if (hold)
         return;
+    if (page <= Activity && p.y < 54 && p.x >= 260 && approval >= 0) {
+        selected = unsigned(approval);
+        go(Activity);
+        return;
+    }
     if (page == Settings && p.y < 54 && p.x >= 240) {
         go(Styles);
         return;
@@ -238,8 +250,8 @@ lv_obj_t *block(int x, int y, int w, int h, unsigned color, int radius = 0) {
         lv_obj_set_style_radius(o, radius, 0);
     return o;
 }
-void text(int x, int y, int w, const char *s, unsigned color = paper,
-          const lv_font_t *font = &golos19, lv_text_align_t align = LV_TEXT_ALIGN_LEFT) {
+lv_obj_t *text(int x, int y, int w, const char *s, unsigned color = paper,
+               const lv_font_t *font = &golos19, lv_text_align_t align = LV_TEXT_ALIGN_LEFT) {
     auto *o = lv_label_create(lv_scr_act());
     lv_obj_remove_style_all(o);
     lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
@@ -252,6 +264,7 @@ void text(int x, int y, int w, const char *s, unsigned color = paper,
     lv_obj_set_size(o, w, font->line_height);
     lv_obj_set_pos(o, x, y);
     lv_label_set_text(o, s);
+    return o;
 }
 void button(int x, int y, int w, const char *s, bool active = false, unsigned ink = paper) {
     block(x, y, w, 56, active ? mint : tile, style == Classic || style == Rings ? 10 : 0);
@@ -282,11 +295,17 @@ void header(const tokn::View &v) {
     }
     if (x == 16)
         text(16, 12, 120, "TOKN", mint);
-    text(265, 13, 198,
-         v.demo      ? tr("Демо", "Demo")
-         : v.waiting ? tr("Нет связи", "Offline")
-                     : "Live",
-         v.demo ? gold : mint, &golos19, LV_TEXT_ALIGN_RIGHT);
+    if (approval >= 0 && !v.demo) {
+        block(263, 4, 201, 42, 0xffb358, 7);
+        text(263, 12, 201, tr("!  Нужен ответ", "!  Approval"), 0x141414, &golos19,
+             LV_TEXT_ALIGN_CENTER);
+    } else {
+        text(265, 13, 198,
+             v.demo      ? tr("Демо", "Demo")
+             : v.waiting ? tr("Нет связи", "Offline")
+                         : "Live",
+             v.demo ? gold : mint, &golos19, LV_TEXT_ALIGN_RIGHT);
+    }
     block(16, 50, 448, 1, tile);
 }
 uint64_t minutesLeft(const tokn::Quota &q) { return q.resetIn / 60 + (q.resetIn % 60 != 0); }
@@ -418,6 +437,33 @@ void quota(const tokn::View &v, int x, bool week) {
     text(x, 137, 214, timer, muted);
 }
 const char *connection() { return !strcmp(info, "Offline") ? tr("Нет сети", "Offline") : info; }
+void formatTokens(char *out, size_t capacity, uint64_t n) {
+    if (n < 1000) {
+        snprintf(out, capacity, "%llu", (unsigned long long)n);
+        return;
+    }
+    const char *unit = "KMBT";
+    double amount = n / 1000.;
+    while (amount >= 999.95 && unit[1]) {
+        amount /= 1000.;
+        ++unit;
+    }
+    snprintf(out, capacity, "%.1f%c", amount, *unit);
+    if (!on(English)) {
+        char *point = strchr(out, '.');
+        if (point)
+            *point = ',';
+    }
+}
+
+void showDuration(lv_obj_t *label, uint64_t seconds) {
+    char value[32];
+    snprintf(value, sizeof value, "~%02llu:%02u:%02u", (unsigned long long)(seconds / 3600),
+             unsigned(seconds / 60 % 60), unsigned(seconds % 60));
+    lv_label_set_text(label, value);
+    lastSeconds = seconds;
+}
+
 void dashboard(const tokn::View &v) {
     header(v);
     if (v.waiting) {
@@ -454,23 +500,43 @@ void dashboard(const tokn::View &v) {
                 break;
             }
         if (item) {
-            text(192, 65, 272, state(item->state), !strcmp(item->state, "running") ? mint : gold,
-                 &golos19, LV_TEXT_ALIGN_RIGHT);
+            const bool needsReply = !strcmp(item->state, "permission");
+            const char *status =
+                !strcmp(item->state, "idle") ? tr("Неактивна", "Idle") : state(item->state);
+            if (needsReply)
+                block(250, 58, 214, 36, 0xffb358, 5);
+            text(250, 63, 206, status,
+                 needsReply       ? 0x141414
+                 : item->active() ? mint
+                                  : muted,
+                 &golos19, needsReply ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_RIGHT);
             const char *model = !strcmp(item->model, "gpt")    ? "GPT"
                                 : !strcmp(item->model, "qwen") ? "Qwen"
-                                                               : item->model;
-            text(16, 98, 448, *model ? model : tr("Модель неизвестна", "Unknown model"), paper,
-                 &golos24);
+                                : !strcmp(item->model, "unknown") || !*item->model
+                                    ? tr("Модель не указана", "Model unavailable")
+                                    : item->model;
+            auto *modelLabel = text(16, 93, 448, model, paper, &golos24);
+            lv_label_set_long_mode(modelLabel, LV_LABEL_LONG_SCROLL_CIRCULAR);
             const char *src = item->source == tokn::Desktop
                                   ? (on(PC) ? tr("ПК", "Desktop") : "")
                                   : (on(Laptop) ? tr("Ноутбук", "Laptop") : "");
-            char details[96];
-            if (item->hasTokens)
-                snprintf(details, sizeof details, "%s%s%llu %s", src, *src ? "   /   " : "",
-                         (unsigned long long)item->tokens, tr("токенов", "tokens"));
-            else
-                snprintf(details, sizeof details, "%s", src);
-            text(16, 139, 448, details, muted);
+            char details[96], amount[32];
+            const size_t len = strlen(item->id);
+            snprintf(details, sizeof details, "%s%s#%s", src, *src ? "  " : "",
+                     item->id + (len > 6 ? len - 6 : 0));
+            text(16, 135, 192, details, muted, &plex18);
+            if (item->hasTokens) {
+                formatTokens(amount, sizeof amount, item->tokens);
+                snprintf(details, sizeof details, "%s %s", amount, tr("ток.", "tok"));
+                text(206, 135, 136, details, blue, &golos19, LV_TEXT_ALIGN_CENTER);
+            }
+            if (item->timed) {
+                auto *label = text(345, 135, 119, "", muted, &plex18, LV_TEXT_ALIGN_RIGHT);
+                sessionStartMs = item->startMs;
+                showDuration(label, ((item->active() ? v.nowMs : item->endMs) - sessionStartMs) / 1000);
+                if (item->active())
+                    durationLabel = label;
+            }
         } else
             text(16, 109, 448, tr("Нет активных сессий", "No active sessions"), muted);
         char pos[24];
@@ -535,6 +601,7 @@ void qr(int x, const char *label, const char *value, const char *fallback) {
     text(x, 226, 240, fallback, mint, &golos19, LV_TEXT_ALIGN_CENTER);
 }
 void build(const tokn::View &v) {
+    durationLabel = nullptr;
     lv_obj_clean(lv_scr_act());
     applyPalette();
     if (page == Styles) {
@@ -717,5 +784,9 @@ void updateDisplay(const tokn::View &v) {
         syncCards(v);
         build(v);
         dirty = false;
+    } else if (durationLabel && v.nowMs >= sessionStartMs) {
+        const auto seconds = (v.nowMs - sessionStartMs) / 1000;
+        if (seconds != lastSeconds)
+            showDuration(durationLabel, seconds);
     }
 }

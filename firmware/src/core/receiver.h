@@ -22,6 +22,10 @@ struct Session {
     uint64_t tokens;
     bool hasTokens;
     Source source;
+    // Local monotonic timing only. Not part of the v1 wire format.
+    uint64_t startMs, endMs;
+    bool timed;
+    bool active() const;
 };
 struct Reading {
     char provider[49], account[49];
@@ -60,6 +64,7 @@ struct Status {
 };
 struct View {
     bool demo, waiting;
+    uint64_t nowMs;
     uint64_t utc; // 0 until synchronized
     Status sources[2];
     Rows<Session, 12> sessions;

@@ -59,7 +59,20 @@ int main() {
            204);
     first.view(v, 2, 0);
     assert(!v.demo && v.sessions.count == 1 && v.balances.items[0].kopecks == 85000);
-    first.view(v, 30002, 0);
+    assert(v.sessions.items[0].timed && v.sessions.items[0].startMs == 2);
+    auto timedPost = [&](const char *seq, const char *state, uint64_t stamp) {
+        auto body = change(change(desktop, "\"seq\": 7", string("\"seq\": ") + seq),"running",state);
+        assert(first.accept(body.data(),body.size(),sign(cfg.keys[0],body).c_str(),stamp,0)==204);
+        first.view(v,stamp,0);
+        return v.sessions.items[0];
+    };
+    assert(timedPost("8","permission",1000).startMs==2);
+    assert(timedPost("9","running",2000).startMs==2);
+    assert(timedPost("10","idle",3100).endMs==3100);
+    assert(timedPost("11","idle",5100).endMs==3100);
+    assert(timedPost("12","running",6100).startMs==6100);
+    assert(timedPost("13","running",40000).startMs==40000);
+    first.view(v, 70000, 0);
     assert(v.waiting && !v.demo);
     cfg.hasReceived = 1;
     Receiver r(cfg, boot);

@@ -54,6 +54,10 @@ Receiver::Receiver(const Config &config, const char *boot) : config_(config) {
     snprintf(boot_, sizeof boot_, "%s", boot);
 }
 
+bool Session::active() const {
+    return !strcmp(state, "running") || !strcmp(state, "permission");
+}
+
 int Receiver::accept(const char *body, size_t size, const char *sig, uint64_t ms, uint64_t utc) {
     if (size > maxBody)
         return 413;
@@ -70,6 +74,22 @@ int Receiver::accept(const char *body, size_t size, const char *sig, uint64_t ms
         return 409;
     pending_.receivedMs = ms;
     pending_.updated = utc;
+    for (auto &row : pending_.sessions) {
+        row.timed = row.active();
+        row.startMs = row.timed ? ms : 0;
+        if (!slot.seq || ms - slot.receivedMs >= 30000)
+            continue;
+        for (const auto &prev : slot.sessions) {
+            if (strcmp(prev.id, row.id) || strcmp(prev.tool, row.tool) || !prev.timed)
+                continue;
+            if (prev.active() || !row.active()) {
+                row.timed = true;
+                row.startMs = prev.startMs;
+                row.endMs = row.active() ? 0 : prev.active() ? ms : prev.endMs;
+            }
+            break;
+        }
+    }
     slot = pending_;
     return 204;
 }
@@ -121,6 +141,7 @@ static void demo(View &v) {
 
 void Receiver::view(View &v, uint64_t ms, uint64_t utc) const {
     memset(&v, 0, sizeof v);
+    v.nowMs = ms;
     v.utc = utc;
     v.waiting = true;
     for (int i = 0; i < 2; ++i) {
