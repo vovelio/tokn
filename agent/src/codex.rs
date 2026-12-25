@@ -9,6 +9,7 @@ use std::{
 type Records = BTreeMap<u64, (f64, Value)>;
 #[derive(Default)]
 pub struct Logs {
+    pub show_subagents: bool,
     files: BTreeMap<PathBuf, Log>,
     runtime_due: Option<Instant>,
     sampled: f64,
@@ -16,6 +17,7 @@ pub struct Logs {
 }
 #[derive(Default)]
 struct Log {
+    subagent: bool,
     inode: (u64, u64),
     mtime: (i64, i64),
     offset: u64,
@@ -32,6 +34,9 @@ struct Log {
     tokens: Option<u64>,
 }
 fn model(s: &str) -> String {
+    if s == "codex-auto-review" {
+        return s.into();
+    }
     let mut pieces = s.split('-');
     let head = pieces.next().unwrap_or("");
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
@@ -44,7 +49,12 @@ fn model(s: &str) -> String {
     };
     if ok
         && s.len() <= 48
-        && pieces.all(|p| matches!(p, "codex" | "mini" | "nano" | "max" | "spark" | "pro"))
+        && pieces.all(|p| {
+            matches!(
+                p,
+                "codex" | "mini" | "nano" | "max" | "spark" | "pro" | "astra"
+            )
+        })
     {
         s.into()
     } else {
@@ -114,6 +124,7 @@ impl Log {
         }
         let name = match v["type"].as_str() {
             Some("session_meta") => {
+                self.subagent |= p["source"].get("subagent").is_some() || p["source"] == "subagent";
                 if self.sid.is_none() {
                     self.sid = id(&p["id"])
                 }
@@ -302,6 +313,12 @@ impl Logs {
                     latest.insert(window, (*stamp, row.clone()));
                 }
             }
+            // Account quotas above are shared, even when review cards are hidden.
+            if !self.show_subagents
+                && (log.subagent || log.model.as_deref() == Some("codex-auto-review"))
+            {
+                continue;
+            }
             if let Some(sid) = &log.sid {
                 if !self.live.contains_key(sid) && at - log.last.floor() > 300.0 {
                     continue;
@@ -434,6 +451,46 @@ fn runtime(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_and_review_visibility() {
+        assert_eq!(model("gpt-6.3-astra"), "gpt-6.3-astra");
+        assert_eq!(model("gpt-6.3-private"), "unknown");
+        assert_eq!(model("codex-auto-review"), "codex-auto-review");
+        let mut logs = Logs::default();
+        for (i, name) in ["gpt-6.3-astra", "codex-auto-review", "gpt-5.3-codex"]
+            .iter()
+            .enumerate()
+        {
+            let mut log = Log::default();
+            let source = if i == 2 {
+                json!({"subagent":"review"})
+            } else {
+                json!("cli")
+            };
+            log.feed(json!({"timestamp":10,"type":"session_meta","payload":{"id":i.to_string(),"source":source}}),"main",20.);
+            log.feed(
+                json!({"timestamp":11,"type":"event_msg","payload":{"type":"task_started"}}),
+                "main",
+                20.,
+            );
+            log.feed(
+                json!({"timestamp":12,"type":"turn_context","payload":{"model":name}}),
+                "main",
+                20.,
+            );
+            if i == 2 {
+                log.feed(json!({"timestamp":13,"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":70,"window_minutes":300,"resets_at":100}}}}),"main",20.);
+            }
+            logs.files.insert(PathBuf::from(i.to_string()), log);
+        }
+        let (q, rows) = logs.snapshot(None, 20.);
+        assert_eq!(q.len(), 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["model"], "gpt-6.3-astra");
+        logs.show_subagents = true;
+        assert_eq!(logs.snapshot(None, 20.).1.len(), 3);
+    }
+
     #[test]
     fn append_partial_and_rotate() -> Result<()> {
         let d = tempfile::tempdir()?;

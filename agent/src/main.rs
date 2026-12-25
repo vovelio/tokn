@@ -26,6 +26,8 @@ struct Config {
     codex_dir: Option<PathBuf>,
     codex_socket: Option<PathBuf>,
     codex_account: Option<String>,
+    #[serde(default)]
+    show_subagents: bool,
     opencode_port: Option<u16>,
     polza: Option<bool>,
     polza_account: Option<String>,
@@ -133,7 +135,7 @@ fn serve(home: &Path) -> Result<()> {
     if let Some(root) = cx {
         let a = account(c.codex_account)?;
         let out = data.clone();
-        thread::spawn(move || codex::monitor(root, a, socket, out));
+        thread::spawn(move || codex::monitor(root, a, socket, c.show_subagents, out));
     }
     if let Some(p) = c.opencode_port {
         ensure!(p > 0);

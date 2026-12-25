@@ -261,7 +261,9 @@ fn activity(home: &Path, raw: bool) -> Result<()> {
             .context("Codex выключен. Для включения задайте codex_dir.")?,
     );
     let socket = c.codex_socket.map(|p| expand(home, &p));
-    let (_, rows) = codex::Logs::default().poll(&root, "main", socket.as_deref());
+    let mut logs = codex::Logs::default();
+    logs.show_subagents = c.show_subagents;
+    let (_, rows) = logs.poll(&root, "main", socket.as_deref());
     if raw {
         println!("{}", serde_json::to_string_pretty(&rows)?);
         return Ok(());

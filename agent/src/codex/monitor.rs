@@ -140,7 +140,13 @@ impl Logs {
     }
 }
 
-pub fn monitor(root: PathBuf, account: String, socket: Option<PathBuf>, out: Shared) {
+pub fn monitor(
+    root: PathBuf,
+    account: String,
+    socket: Option<PathBuf>,
+    show_subagents: bool,
+    out: Shared,
+) {
     let root = std::path::absolute(&root).unwrap_or(root);
     // Match canonical watcher paths (e.g. /private/var on macOS) while
     // preserving the final component for symlink rejection and rotation.
@@ -148,7 +154,10 @@ pub fn monitor(root: PathBuf, account: String, socket: Option<PathBuf>, out: Sha
         (Some(parent), Some(name)) => parent.canonicalize().map(|p| p.join(name)).unwrap_or(root),
         _ => root,
     };
-    let mut logs = Logs::default();
+    let mut logs = Logs {
+        show_subagents,
+        ..Default::default()
+    };
     let mut watch = None;
     let mut update = Update::Scan;
     let mut reconcile = Instant::now();
