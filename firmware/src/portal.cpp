@@ -23,26 +23,57 @@ constexpr char page[] = R"html(<!doctype html><html lang="ru"><meta charset="utf
 <title>TOKN</title>
 <style>body{max-width:29rem;margin:2rem auto;padding:0 1rem;background:#091116;color:#eef;font:17px/1.5 system-ui}
 button,input,select{font:inherit;padding:.6rem}button{background:#63f5ac;color:#091116;border:0;margin:.3rem 0}
-a{color:#63f5ac}select,input:not([type=checkbox]){box-sizing:border-box;width:100%%;display:block;margin-bottom:1rem}</style>
-<h1>TOKN / Настройка</h1>
-<p>Сохраните оба ключа. Для каждого ПК поместите его файл в ~/.config/tokn/pairing.key с правами 0600. Не отправляйте ключи другим людям.</p>
+a{color:#63f5ac}select,input:not([type=checkbox]){box-sizing:border-box;width:100%;display:block;margin-bottom:1rem}</style>
+%s</html>)html";
+
+constexpr char keys[] = R"html(<h1>TOKN</h1>
+<p>Скачайте оба ключа и сохраните их отдельно для ПК и ноутбука.</p>
 <form method="post"><input type="hidden" name="token" value="%s">
 <button formaction="/desktop">Ключ desktop</button>
 <button formaction="/laptop">Ключ laptop</button></form>
-<h2>Wi-Fi 2,4 ГГц</h2>
-<form method="post" action="/scan"><input type="hidden" name="token" value="%s">
-<button>Обновить список</button></form>
+<p><a href="/wifi">Далее → Выбрать сеть Wi-Fi</a></p>)html";
+
+constexpr char wifi[] = R"html(<a href="/">← Ключи подключения</a>
+<h1>Wi-Fi 2,4 ГГц</h1>
 <form action="/save" method="post" autocomplete="off">
 <input type="hidden" name="token" value="%s">
 %s
 <label>Пароль<input required type="password" name="pass" minlength="8" maxlength="63"></label>
 <label><input required name="confirm" type="checkbox" value="yes"> Оба ключа сохранены</label>
-<p><button>Сохранить и перезапустить</button></p></form></html>)html";
+<p><button>Сохранить и перезапустить</button></p></form>)html";
 
-constexpr char waiting[] = R"html(<!doctype html><html lang="ru"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="2;url=/"><title>TOKN</title>
-<p>Ищем сети Wi-Fi 2,4 ГГц…</p><a href="/manual">Ввести имя вручную</a></html>)html";
+// Only update the options. Do not reload the form or interrupt the native picker.
+constexpr char script[] = R"js(
+const picker = document.querySelector('select');
+const note = document.querySelector('#note');
+async function update() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const response = await fetch('/networks', {cache:'no-store', signal:controller.signal});
+    if (!response.ok) throw Error();
+    const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+    const next = doc.querySelector('select');
+    if (!next) throw Error();
+    if (document.activeElement !== picker) {
+      const current = picker.value;
+      if (current && !Array.from(next.options).some(o => o.value === current))
+        next.add(new Option(current, current));
+      if (next.innerHTML !== picker.innerHTML) {
+        picker.replaceChildren(...Array.from(next.options));
+        picker.value = current;
+      }
+    }
+    note.textContent = doc.querySelector('#note').textContent;
+  } catch {
+    note.textContent = 'Нет ответа от TOKN. Повторяем подключение…';
+  } finally {
+    clearTimeout(timeout);
+    setTimeout(update, 3500);
+  }
+}
+setTimeout(update, 2000);
+)js";
 
 constexpr size_t maxNetworks = 20;
 struct Network {
@@ -52,7 +83,8 @@ struct Network {
 Network networks[maxNetworks];
 size_t count;
 bool scanning;
-bool refreshPending;
+bool scanFailed;
+bool passive;
 uint32_t refreshAt;
 
 // Keep the strongest observation of each SSID, in descending signal order.
@@ -78,15 +110,15 @@ void remember(const char *name, int rssi) {
     networks[i].rssi = rssi;
 }
 
-std::string networkField(bool manual) {
-    if (manual || !count) {
-        std::string html = manual ? "<a href='/'>К списку сетей</a>"
-                                  : "<p>Не нашли доступных сетей с паролем.</p>";
-        return html + "<label>Имя сети<input required name=ssid maxlength=32 "
-                      "autocapitalize=none spellcheck=false></label>";
-    }
-    std::string html = "<label>Сеть<select required name=ssid>"
-                       "<option value='' selected disabled>Выберите сеть</option>";
+std::string networkField() {
+    const char *note = scanning ? "Ищем сети…"
+        : scanFailed ? "Ошибка поиска. Повторим автоматически."
+        : count ? "Список обновляется каждые 15 секунд."
+                : "Сетей с паролем пока нет. Продолжаем поиск.";
+    std::string html = "<p id=note role=status>";
+    html += note;
+    html += "</p><label>Сеть<select required name=ssid>"
+            "<option value='' selected disabled>Выберите сеть</option>";
     for (size_t i = 0; i < count; ++i) {
         std::string escaped;
         for (const char *c = networks[i].name; *c; ++c) {
@@ -101,15 +133,22 @@ std::string networkField(bool manual) {
         // Submit the exact name even if a later scan reorders the list.
         html += "<option value=\"" + escaped + "\">" + escaped + "</option>";
     }
-    return html + "</select></label><p><a href='/manual'>Ввести имя вручную</a></p>";
+    return html + "</select></label>";
 }
 
-void beginScan() {
-    if (scanning)
-        return;
-    count = 0;
+bool scanDue(uint32_t now) {
+    return !scanning && int32_t(now - refreshAt) >= 0;
+}
+
+void beginScan(uint32_t now) {
+    refreshAt = now + 15000;
 #ifdef ARDUINO
-    scanning = WiFi.scanNetworks(true, false, false, 200) == WIFI_SCAN_RUNNING;
+    // Keep the last complete list visible while scanning or on driver errors.
+    scanning = WiFi.scanNetworks(true, false, passive, passive ? 250 : 350) == WIFI_SCAN_RUNNING;
+    if (!scanning) {
+        scanFailed = true;
+        Serial.println("TOKN scan failed=start");
+    }
 #endif
 }
 
@@ -139,11 +178,11 @@ void drop() {
     mbedtls_platform_zeroize(response, sizeof response);
 }
 
-void reply(const char *status, const char *text, int key = -1, bool manual = false) {
+void reply(const char *status, const char *text, int key = -1, const char *type = "text/html; charset=utf-8") {
     int n = snprintf(response, sizeof response,
                      "HTTP/1.1 %s\r\nConnection: close\r\nCache-Control: no-store\r\n"
                      "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; "
-                     "frame-ancestors 'none'; form-action 'self'\r\n"
+                     "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'\r\n"
                      "X-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\n",
                      status);
     if (key >= 0) {
@@ -156,13 +195,31 @@ void reply(const char *status, const char *text, int key = -1, bool manual = fal
         return;
     }
     n += snprintf(response + n, sizeof response - n,
-                  "Content-Type: text/html; charset=utf-8\r\n\r\n");
-    int size = text ? snprintf(response + n, sizeof response - n, "%s", text)
-                    : snprintf(response + n, sizeof response - n, page, token, token, token,
-                               networkField(manual).c_str());
+                  "Content-Type: %s\r\n\r\n", type);
+    int size = snprintf(response + n, sizeof response - n, "%s", text);
     if (size < 0 || size >= int(sizeof response) - n)
         return drop();
     queued = n + size;
+}
+
+void showPage(bool network, bool manual = false) {
+    std::string field;
+    if (network) {
+        if (manual)
+            field = "<a href='/wifi'>К списку сетей</a><label>Имя сети<input required "
+                    "name=ssid maxlength=32 autocapitalize=none spellcheck=false></label>";
+        else
+            field = networkField() + "<p><a href='/manual'>Ввести имя вручную</a></p>"
+                                     "<script defer src='/wifi.js'></script>";
+    }
+    // Append only escaped SSIDs as data, never as a format string.
+    std::string body = network ? wifi : keys;
+    body.replace(body.find("%s"), 2, token);
+    if (network)
+        body.replace(body.find("%s"), 2, field);
+    std::string html = page;
+    html.replace(html.find("%s"), 2, body);
+    reply("200 OK", html.c_str());
 }
 
 bool decode(char *dst, size_t capacity, const char *s) {
@@ -221,10 +278,20 @@ void handle() {
     }
     if (!host)
         return drop();
-    if (!strncmp(request, "GET / HTTP/1.1\r\n", 16))
-        return reply("200 OK", (scanning || refreshPending) ? waiting : nullptr);
-    if (!strncmp(request, "GET /manual HTTP/1.1\r\n", 22))
-        return reply("200 OK", nullptr, -1, true);
+    if (!strncmp(request, "GET ", 4)) {
+        *strstr(request, "\r\n") = 0;
+        if (!strcmp(request, "GET / HTTP/1.1"))
+            return showPage(false);
+        if (!strcmp(request, "GET /wifi HTTP/1.1"))
+            return showPage(true);
+        if (!strcmp(request, "GET /manual HTTP/1.1"))
+            return showPage(true, true);
+        if (!strcmp(request, "GET /networks HTTP/1.1"))
+            return reply("200 OK", networkField().c_str());
+        if (!strcmp(request, "GET /wifi.js HTTP/1.1"))
+            return reply("200 OK", script, -1, "application/javascript; charset=utf-8");
+        return reply("404 Not Found", "Not found");
+    }
     if (!form || length < 38 || length > 512 || head + length >= sizeof request)
         return drop();
     if (received < head + length)
@@ -237,14 +304,6 @@ void handle() {
         return reply("200 OK", nullptr, 0);
     if (!strcmp(request, "POST /laptop HTTP/1.1"))
         return reply("200 OK", nullptr, 1);
-    if (!strcmp(request, "POST /scan HTTP/1.1")) {
-        // Let the phone receive the response before the radio changes channels.
-        if (!scanning && !refreshPending) {
-            refreshPending = true;
-            refreshAt = millis() + 500;
-        }
-        return reply("200 OK", waiting);
-    }
     if (strcmp(request, "POST /save HTTP/1.1"))
         return drop();
     char *ssid = body + 38;
@@ -277,7 +336,7 @@ void stopPortal() {
     server = -1;
     WiFi.mode(WIFI_OFF);
     WiFi.scanDelete();
-    refreshPending = false;
+    scanFailed = passive = false;
     scanning = false;
     count = 0;
     memset(networks, 0, sizeof networks);
@@ -319,7 +378,7 @@ bool startPortal() {
         return fail("listen");
     saved = false;
     started = millis();
-    beginScan();
+    refreshAt = started + 1000;
     return true;
 }
 
@@ -333,16 +392,21 @@ void pollPortal() {
     }
     if (!saved && now - started >= 600000)
         return stopPortal();
-    if (refreshPending && peer < 0 && !saved && int32_t(now - refreshAt) >= 0) {
-        refreshPending = false;
-        beginScan();
-    }
+    if (!saved && peer < 0 && scanDue(now))
+        beginScan(now);
     if (scanning) {
         int found = WiFi.scanComplete();
         if (found != WIFI_SCAN_RUNNING) {
-            for (int i = 0; i < found && i < 256; ++i)
-                if (WiFi.encryptionType(i) != WIFI_AUTH_OPEN)
-                    remember(WiFi.SSID(i).c_str(), WiFi.RSSI(i));
+            scanFailed = found < 0;
+            if (!scanFailed) {
+                count = 0;
+                for (int i = 0; i < found && i < 256; ++i)
+                    if (WiFi.encryptionType(i) != WIFI_AUTH_OPEN)
+                        remember(WiFi.SSID(i).c_str(), WiFi.RSSI(i));
+            }
+            Serial.printf("TOKN scan passive=%d found=%d listed=%u\n",
+                          passive, found, unsigned(count));
+            passive = (scanFailed || !count) && !passive;
             WiFi.scanDelete();
             scanning = false;
         }
