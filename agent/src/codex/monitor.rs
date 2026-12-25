@@ -109,6 +109,16 @@ impl Changes {
 }
 
 impl Logs {
+    // FSEvents can coalesce appends to a long-lived open file.
+    #[cfg(any(target_os = "macos", test))]
+    fn recent_paths(&self, at: f64) -> BTreeSet<PathBuf> {
+        self.files
+            .iter()
+            .filter(|(_, log)| at - log.last <= 300.0)
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+
     fn refresh(&mut self, root: &Path, account: &str, at: f64, update: Update) {
         match update {
             Update::Files(paths) => {
@@ -142,6 +152,8 @@ pub fn monitor(root: PathBuf, account: String, socket: Option<PathBuf>, out: Sha
     let mut watch = None;
     let mut update = Update::Scan;
     let mut reconcile = Instant::now();
+    #[cfg(target_os = "macos")]
+    let mut probe = Instant::now();
     loop {
         if matches!(update, Update::Restart) || (watch.is_none() && Instant::now() >= reconcile) {
             watch = Changes::new(&root).ok();
@@ -150,10 +162,23 @@ pub fn monitor(root: PathBuf, account: String, socket: Option<PathBuf>, out: Sha
             update = Update::Scan;
             reconcile = Instant::now() + if watch.is_some() { RECONCILE } else { FALLBACK };
         }
+        #[cfg(target_os = "macos")]
+        if Instant::now() >= probe {
+            probe = Instant::now() + Duration::from_secs(1);
+            match &mut update {
+                Update::Timer => update = Update::Files(logs.recent_paths(wall_time())),
+                Update::Files(paths) => paths.extend(logs.recent_paths(wall_time())),
+                _ => {}
+            }
+        }
         logs.refresh(&root, &account, wall_time(), update);
         let at = wall_time();
         let (quotas, rows) = logs.snapshot(socket.as_deref(), at);
         let mut due = reconcile;
+        #[cfg(target_os = "macos")]
+        {
+            due = due.min(probe);
+        }
         if let Some(next) = logs.runtime_due {
             due = due.min(next);
         }
@@ -223,6 +248,29 @@ mod tests {
         assert!(logs.files.is_empty());
         logs.refresh(d.path(), "main", 101., Update::Restart);
         assert_eq!(logs.snapshot(None, 101.).1[0]["state"], "running");
+        Ok(())
+    }
+
+    #[test]
+    fn recent_probe_reads_appends_without_events() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let path = d.path().join("log.jsonl");
+        fs::write(&path, record("task_started", 100.))?;
+        let mut logs = Logs::default();
+        logs.scan(d.path(), "main", 101.);
+        assert!(logs.recent_paths(401.).is_empty());
+        write!(
+            fs::OpenOptions::new().append(true).open(path)?,
+            "{}",
+            record("task_complete", 102.)
+        )?;
+        logs.refresh(
+            d.path(),
+            "main",
+            103.,
+            Update::Files(logs.recent_paths(103.)),
+        );
+        assert_eq!(logs.snapshot(None, 103.).1[0]["state"], "idle");
         Ok(())
     }
 
