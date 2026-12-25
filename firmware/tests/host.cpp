@@ -130,6 +130,22 @@ int main() {
     touchAvailable(true);
     updateDisplay(view);
     capture("overview.ppm");
+    assert(has("Сброс 2ч 00м") && has("Сброс 1д 00:00"));
+    view.quotas.items[0].resetIn = 7140;
+    updateDisplay(view);
+    assert(has("Сброс 1ч 59м"));
+    for (int i : {1, 2, 3, 4, 5, 0}) {
+        press(390, 280);
+        press(340, 24);
+        assert(has("Оформление") && has("CLI"));
+        press(90 + 240 * (i % 2), 82 + 66 * (i / 2));
+        assert(has("Сброс 1ч 59м") && has("Polza"));
+        if (i == 5)
+            assert(has("tokn:~$"));
+        char file[32];
+        snprintf(file, sizeof file, "style%d.ppm", i);
+        capture(file);
+    }
     assert(has("62%") && has("79%") && has("Polza") && has("Ноутбук"));
     lv_tick_inc(12000);
     updateDisplay(view);

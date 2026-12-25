@@ -7,11 +7,14 @@
 #include <Preferences.h>
 #endif
 
+LV_FONT_DECLARE(plex18)
 LV_FONT_DECLARE(golos19)
 LV_FONT_DECLARE(golos24)
 LV_FONT_DECLARE(golos36)
 namespace {
-enum Page { Overview, Activity, Settings, Visibility, Confirm, Setup, Network };
+enum Page { Overview, Activity, Settings, Visibility, Confirm, Setup, Network, Styles };
+enum Style { Classic, Light, Bars, Dots, Rings, Terminal, StyleCount };
+Style style = Classic;
 enum Flag : unsigned {
     English = 1,
     Auto = 2,
@@ -28,8 +31,28 @@ UiAction action = UiAction::None;
 bool paired, dirty = true, started, unavailable;
 uint32_t changed;
 char info[80]{}, password[32]{}, pin[9]{};
-constexpr unsigned bg = 0x0b141f, paper = 0xf5f8ff, muted = 0xadc2d4, tile = 0x203348,
-                   mint = 0x69e5ce, gold = 0xffc26e, blue = 0x95bdff;
+struct Palette {
+    unsigned background, primary, dim, panel, accent, warning, second;
+};
+constexpr Palette palettes[] = {
+    {0x0b141f, 0xf5f8ff, 0xadc2d4, 0x203348, 0x69e5ce, 0xffc26e, 0x95bdff},
+    {0xf4f2ec, 0x181919, 0x505753, 0xdedfd9, 0x151818, 0xa43d10, 0x175c52},
+    {0x10191e, 0xf3f7f7, 0xb5c5ce, 0x31414a, 0x72e0e9, 0xff903e, 0x72e0e9},
+    {0x070707, 0xffffff, 0xc0c0c0, 0x303030, 0xffffff, 0xffb358, 0xffffff},
+    {0x0b2928, 0xf5fffb, 0xb5d2ca, 0x284c47, 0x96edc7, 0xff9556, 0x96edc7},
+    {0x19191c, 0xfff5ec, 0xc4bbb8, 0x353439, 0xff996b, 0xa3e4ba, 0xadcaff}};
+unsigned bg, paper, muted, tile, mint, gold, blue;
+void applyPalette() {
+    const auto &p = palettes[style];
+    bg = p.background;
+    paper = p.primary;
+    muted = p.dim;
+    tile = p.panel;
+    mint = p.accent;
+    gold = p.warning;
+    blue = p.second;
+    lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(bg), 0);
+}
 
 bool on(Flag bit) { return flags & bit; }
 const char *tr(const char *ru, const char *en) { return on(English) ? en : ru; }
@@ -114,6 +137,26 @@ void input(lv_event_t *e) {
     }
     if (hold)
         return;
+    if (page == Settings && p.y < 54 && p.x >= 240) {
+        go(Styles);
+        return;
+    }
+    if (page == Styles) {
+        if (p.y >= 252)
+            go(Settings);
+        else if (p.y >= 54) {
+            style = Style(((p.y - 54) / 66) * 2 + p.x / 240);
+#ifdef ARDUINO
+            Preferences store;
+            if (store.begin("tokn-ui", false)) {
+                store.putUInt("style", style);
+                store.end();
+            }
+#endif
+            go(Overview);
+        }
+        return;
+    }
     if (page == Setup) {
         if (p.y >= 252)
             action = UiAction::StopSetup;
@@ -144,9 +187,9 @@ void input(lv_event_t *e) {
         return;
     }
     if (page == Overview && !waiting && p.y >= 54) {
-        const int top = on(Codex) ? 165 : 54;
+        const int top = on(Codex) ? 178 : 54;
         Flag target = p.y < top ? Codex : OpenCode;
-        if (target == OpenCode && p.y >= top + (on(Codex) ? 40 : 54))
+        if (target == OpenCode && p.y >= top + (on(Codex) ? 36 : 54))
             return;
         for (unsigned i = 0; i < count; i++)
             if (cards[i].tool == target) {
@@ -200,6 +243,8 @@ void text(int x, int y, int w, const char *s, unsigned color = paper,
     auto *o = lv_label_create(lv_scr_act());
     lv_obj_remove_style_all(o);
     lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    if ((style == Terminal || style == Bars) && font == &golos19 && page <= Activity)
+        font = &plex18;
     lv_obj_set_style_text_font(o, font, 0);
     lv_obj_set_style_text_color(o, lv_color_hex(color), 0);
     lv_obj_set_style_text_align(o, align, 0);
@@ -209,7 +254,7 @@ void text(int x, int y, int w, const char *s, unsigned color = paper,
     lv_label_set_text(o, s);
 }
 void button(int x, int y, int w, const char *s, bool active = false, unsigned ink = paper) {
-    block(x, y, w, 56, active ? mint : tile, 10);
+    block(x, y, w, 56, active ? mint : tile, style == Classic || style == Rings ? 10 : 0);
     text(x + 2, y + 15, w - 4, s, active ? bg : ink, &golos19, LV_TEXT_ALIGN_CENTER);
 }
 void option(int n, const char *s, bool active = false, unsigned ink = paper) {
@@ -244,6 +289,71 @@ void header(const tokn::View &v) {
          v.demo ? gold : mint, &golos19, LV_TEXT_ALIGN_RIGHT);
     block(16, 50, 448, 1, tile);
 }
+uint64_t minutesLeft(const tokn::Quota &q) { return q.resetIn / 60 + (q.resetIn % 60 != 0); }
+
+// A single drawing object keeps the dot matrix and segmented bars off the LVGL heap.
+void drawMeter(lv_event_t *event) {
+    auto *obj = lv_event_get_target(event);
+    auto *ctx = lv_event_get_draw_ctx(event);
+    lv_area_t area;
+    lv_obj_get_coords(obj, &area);
+    unsigned encoded = uintptr_t(lv_event_get_user_data(event));
+    int value = encoded & 127;
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.radius = style == Dots ? LV_RADIUS_CIRCLE : 0;
+    auto pixel = [&](int x, int y, int w, int h, unsigned color) {
+        lv_area_t r;
+        lv_area_set(&r, area.x1 + x, area.y1 + y, area.x1 + x + w - 1, area.y1 + y + h - 1);
+        d.bg_color = lv_color_hex(color);
+        lv_draw_rect(ctx, &d, &r);
+    };
+    if (style == Bars) {
+        for (int i = 0; i < 50; ++i)
+            pixel(i * 6, 0, 5, 16, i * 2 < value ? (encoded & 128 ? blue : gold) : tile);
+    } else {
+        static constexpr unsigned digits[] = {
+            0b111101101101111, 0b010110010010111, 0b111001111100111, 0b111001111001111,
+            0b101101111001001, 0b111100111001111, 0b111100111101111, 0b111001001001001,
+            0b111101111101111, 0b111101111001111};
+        for (int n = 0; n < 3; ++n) {
+            unsigned mask = digits[value % 10];
+            for (int bit = 0; bit < 15; ++bit)
+                pixel(72 - n * 36 + (bit % 3) * 9, (bit / 3) * 9, 8, 8,
+                      mask & (1u << (14 - bit)) ? paper : tile);
+            value /= 10;
+            if (!value)
+                break;
+        }
+    }
+}
+void meter(int x, int y, int value, bool week) {
+    auto *o = block(x, y, style == Dots ? 100 : 300, style == Dots ? 45 : 16, bg);
+    lv_obj_add_event_cb(o, drawMeter, LV_EVENT_DRAW_MAIN,
+                        reinterpret_cast<void *>(uintptr_t(value + (week ? 128 : 0))));
+}
+void ring(bool week, int value) {
+    int r = week ? 48 : 64;
+    auto *o = lv_arc_create(lv_scr_act());
+    lv_obj_remove_style_all(o);
+    lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(o, 91 - r, 116 - r);
+    lv_obj_set_size(o, r * 2, r * 2);
+    lv_arc_set_rotation(o, 135);
+    lv_arc_set_bg_angles(o, 0, 270);
+    for (auto part : {LV_PART_MAIN, LV_PART_INDICATOR}) {
+        lv_obj_set_style_arc_width(o, 11, part);
+        lv_obj_set_style_arc_rounded(o, true, part);
+        lv_obj_set_style_arc_color(o,
+                                   lv_color_hex(part == LV_PART_MAIN ? tile
+                                                : week               ? mint
+                                                                     : gold),
+                                   part);
+    }
+    lv_arc_set_range(o, 0, 100);
+    lv_arc_set_value(o, value);
+}
+
 void quota(const tokn::View &v, int x, bool week) {
     const tokn::Quota *q = nullptr;
     for (const auto &r : v.quotas)
@@ -251,17 +361,61 @@ void quota(const tokn::View &v, int x, bool week) {
             q = &r;
             break;
         }
-    char val[24] = "--";
-    if (q)
-        snprintf(val, sizeof val, "%.0f%%%s", q->remaining, q->stale ? "*" : "");
-    text(x, 98, 126, val, paper, &golos36);
-    text(x + 118, 112, 96, week ? tr("Неделя", "Week") : tr("5 часов", "5 hours"), muted, &golos19,
-         LV_TEXT_ALIGN_RIGHT);
-    block(x, 147, 214, 9, tile, 4);
-    if (q && q->remaining > 0) {
-        int width = int(q->remaining * 2.14 + 0.5);
-        block(x, 147, width < 1 ? 1 : width, 9, week ? blue : mint, 4);
+    char val[24] = "--", timer[64] = "";
+    const char *label = week ? tr("Неделя", "Week") : tr("5 часов", "5 hours");
+    int value = q ? int(q->remaining + 0.5) : 0;
+    if (q) {
+        snprintf(val, sizeof val, "%d%%%s", value, q->stale ? "*" : "");
+        unsigned m = unsigned(minutesLeft(*q));
+        if (m >= 1440)
+            snprintf(timer, sizeof timer, tr("Сброс %uд %02u:%02u", "Reset %ud %02u:%02u"),
+                     m / 1440, m / 60 % 24, m % 60);
+        else
+            snprintf(timer, sizeof timer, tr("Сброс %uч %02uм", "Reset %uh %02um"), m / 60, m % 60);
     }
+    int y = week ? 118 : 54;
+    if (style == Bars || style == Dots || style == Rings) {
+        if (style == Rings) {
+            ring(week, value);
+            if (week)
+                text(49, 102, 84, "Codex", paper, &golos19, LV_TEXT_ALIGN_CENTER);
+            text(179, y, 159, label, week ? mint : gold);
+            text(329, y, 135, val, paper, &golos24, LV_TEXT_ALIGN_RIGHT);
+            text(179, y + 28, 285, timer, muted);
+        } else if (style == Dots) {
+            if (q) {
+                meter(16, y + 5, value, week);
+                text(122, y + 15, 55, q->stale ? "%*" : "%", paper, &golos24);
+            } else
+                text(60, y + 5, 84, val, paper, &golos36);
+            text(181, y, 282,
+                 week ? tr("Codex / Неделя", "Codex / Week")
+                      : tr("Codex / 5 часов", "Codex / 5 hours"),
+                 paper);
+            text(181, y + 27, 282, timer, muted);
+        } else {
+            text(16, y, 222,
+                 week ? tr("Codex / Неделя", "Codex / Week")
+                      : tr("Codex / 5 часов", "Codex / 5 hours"));
+            text(231, y, 233, timer, muted, &golos19, LV_TEXT_ALIGN_RIGHT);
+            text(16, y + 23, 128, val, week ? blue : gold, &golos24);
+            meter(164, y + 31, value, week);
+        }
+        return;
+    }
+    if (style == Terminal) {
+        int row = week ? 142 : 108;
+        text(16, row, 122, week ? tr("  Неделя", "  Week") : tr("  5 часов", "  5 hours"), muted);
+        text(142, row, 92, val, gold);
+        text(236, row, 228, timer, blue, &golos19, LV_TEXT_ALIGN_RIGHT);
+        return;
+    }
+    text(x, 79, 128, val, paper, &golos36);
+    text(x + 121, 92, 93, label, muted, &golos19, LV_TEXT_ALIGN_RIGHT);
+    block(x, 125, 214, 6, tile, 3);
+    if (q && value)
+        block(x, 125, (value * 214 + 50) / 100, 6, week ? blue : mint, 3);
+    text(x, 137, 214, timer, muted);
 }
 const char *connection() { return !strcmp(info, "Offline") ? tr("Нет сети", "Offline") : info; }
 void dashboard(const tokn::View &v) {
@@ -330,10 +484,15 @@ void dashboard(const tokn::View &v) {
     }
     int y = 66;
     if (on(Codex)) {
-        text(16, 59, 448, tr("Codex   /   Осталось", "Codex   /   Remaining"), paper, &golos24);
+        if (style == Classic || style == Light)
+            text(16, 52, 448, tr("Codex   /   Осталось", "Codex   /   Remaining"), mint);
+        if (style == Terminal) {
+            text(16, 54, 448, "tokn:~$ status", mint);
+            text(16, 81, 448, tr("  Codex / Осталось", "  Codex / Remaining"), paper);
+        }
         quota(v, 16, false);
         quota(v, 250, true);
-        y = 173;
+        y = 181;
     }
     if (on(OpenCode)) {
         const char *status = nullptr;
@@ -343,10 +502,10 @@ void dashboard(const tokn::View &v) {
                 if (!strcmp(status, "permission"))
                     break;
             }
-        text(16, y, 150, "OpenCode");
+        text(16, y, 150, style == Terminal ? "  OpenCode" : "OpenCode");
         text(170, y, 294, status ? state(status) : tr("Нет сессий", "No sessions"),
              status ? gold : muted, &golos19, LV_TEXT_ALIGN_RIGHT);
-        y += on(Codex) ? 37 : 54;
+        y += on(Codex) ? 34 : 54;
     }
     if (on(Polza)) {
         char money[64] = "--";
@@ -356,7 +515,7 @@ void dashboard(const tokn::View &v) {
                          b.stale ? "*" : "");
                 break;
             }
-        text(16, y, 128, "Polza.ai");
+        text(16, y, 140, style == Terminal ? "[$] Polza.ai" : "Polza.ai");
         text(144, y, 320, money, blue, &golos19, LV_TEXT_ALIGN_RIGHT);
     }
     if (!(flags & (Codex | OpenCode | Polza)))
@@ -377,6 +536,17 @@ void qr(int x, const char *label, const char *value, const char *fallback) {
 }
 void build(const tokn::View &v) {
     lv_obj_clean(lv_scr_act());
+    applyPalette();
+    if (page == Styles) {
+        title(tr("Оформление", "Appearance"));
+        const char *names[] = {tr("Основной", "Default"),     tr("A   Светлый", "A   Light"),
+                               tr("B   Шкалы", "B   Bars"),   tr("C   Матрица", "C   Matrix"),
+                               tr("D   Кольца", "D   Rings"), "E   CLI"};
+        for (int i = 0; i < StyleCount; i++)
+            option(i, names[i], i == style);
+        button(10, 257, 460, tr("Назад", "Back"));
+        return;
+    }
     if (page == Visibility) {
         title(tr("Показывать на экране", "Show on screen"));
         option(0, tr("ПК", "Desktop"), on(PC));
@@ -423,6 +593,8 @@ void build(const tokn::View &v) {
     }
     if (page == Settings) {
         title(tr("Настройки", "Settings"));
+        block(250, 4, 220, 48, tile, 6);
+        text(250, 14, 220, tr("Оформление", "Appearance"), mint, &golos19, LV_TEXT_ALIGN_CENTER);
         option(0, tr("Что показывать", "Show / hide"));
         option(1, tr("Язык   /   English", "Language   /   Рус"));
         option(2, paired ? (!strcmp(info, "Offline") ? tr("Wi-Fi   Нет сети", "Wi-Fi   Offline")
@@ -450,6 +622,9 @@ void initUI() {
     Preferences store;
     if (store.begin("tokn-ui", true)) {
         flags = store.getUInt("options", defaults);
+        unsigned savedStyle = store.getUInt("style", Classic);
+        if (savedStyle < StyleCount)
+            style = Style(savedStyle);
         store.end();
     }
 #endif
@@ -462,6 +637,7 @@ void resetUI() {
         store.end();
     }
 #endif
+    style = Classic;
     flags = defaults;
     dirty = true;
 }
@@ -531,8 +707,8 @@ void updateDisplay(const tokn::View &v) {
         for (size_t i = 0; i < v.quotas.count; i++) {
             const auto &q = v.quotas.items[i], &before = last.quotas.items[i];
             if (q.visible != before.visible || q.remaining != before.remaining ||
-                q.window != before.window || q.stale != before.stale ||
-                strcmp(q.provider, before.provider))
+                minutesLeft(q) != minutesLeft(before) || q.window != before.window ||
+                q.stale != before.stale || strcmp(q.provider, before.provider))
                 dirty = true;
         }
     }
