@@ -9,6 +9,7 @@
 #ifdef ARDUINO
 #include <WiFi.h>
 #include <esp_system.h>
+#include <esp_wifi.h>
 #include <mbedtls/platform_util.h>
 #endif
 #include <arpa/inet.h>
@@ -85,7 +86,8 @@ size_t count;
 bool scanning;
 bool scanFailed;
 bool passive;
-uint32_t refreshAt;
+uint32_t refreshAt, scanStarted;
+constexpr uint32_t scanTimeout = 10000;
 
 // Keep the strongest observation of each SSID, in descending signal order.
 void remember(const char *name, int rssi) {
@@ -141,13 +143,25 @@ bool scanDue(uint32_t now) {
 }
 
 void beginScan(uint32_t now) {
+    scanStarted = now;
     refreshAt = now + 15000;
 #ifdef ARDUINO
-    // Keep the last complete list visible while scanning or on driver errors.
-    scanning = WiFi.scanNetworks(true, false, passive, passive ? 250 : 350) == WIFI_SCAN_RUNNING;
+    // Arduino 2.0.17 leaves home_chan_dwell_time unset in scanNetworks().
+    // Start with an explicit config. Arduino's SCAN_DONE handler still
+    // collects the results for scanComplete(), SSID() and RSSI().
+    wifi_scan_config_t cfg{};
+    cfg.home_chan_dwell_time = 50;
+    cfg.scan_type = passive ? WIFI_SCAN_TYPE_PASSIVE : WIFI_SCAN_TYPE_ACTIVE;
+    if (passive)
+        cfg.scan_time.passive = 180;
+    else
+        cfg.scan_time.active.max = 120;
+    WiFi.scanDelete();
+    esp_err_t result = esp_wifi_scan_start(&cfg, false);
+    scanning = result == ESP_OK;
     if (!scanning) {
         scanFailed = true;
-        Serial.println("TOKN scan failed=start");
+        Serial.printf("TOKN scan failed=start code=%d\n", int(result));
     }
 #endif
 }
@@ -334,6 +348,8 @@ void stopPortal() {
     if (server >= 0)
         close(server);
     server = -1;
+    if (scanning)
+        esp_wifi_scan_stop();
     WiFi.mode(WIFI_OFF);
     WiFi.scanDelete();
     scanFailed = passive = false;
@@ -396,7 +412,11 @@ void pollPortal() {
         beginScan(now);
     if (scanning) {
         int found = WiFi.scanComplete();
-        if (found != WIFI_SCAN_RUNNING) {
+        // A direct IDF scan does not set Arduino's RUNNING flag. Negative
+        // values mean no SCAN_DONE yet. Allow 10 s before aborting.
+        if (found >= 0 || now - scanStarted >= scanTimeout) {
+            if (found < 0)
+                esp_wifi_scan_stop();
             scanFailed = found < 0;
             if (!scanFailed) {
                 count = 0;
@@ -404,8 +424,8 @@ void pollPortal() {
                     if (WiFi.encryptionType(i) != WIFI_AUTH_OPEN)
                         remember(WiFi.SSID(i).c_str(), WiFi.RSSI(i));
             }
-            Serial.printf("TOKN scan passive=%d found=%d listed=%u\n",
-                          passive, found, unsigned(count));
+            Serial.printf("TOKN scan passive=%d found=%d listed=%u ms=%u\n",
+                          passive, found, unsigned(count), unsigned(now - scanStarted));
             passive = (scanFailed || !count) && !passive;
             WiFi.scanDelete();
             scanning = false;
