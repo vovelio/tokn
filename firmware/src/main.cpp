@@ -43,6 +43,7 @@ void setup() {
     bus.begin();
     lv_init();
     startDisplay(panel, touch);
+    initUI();
     touch.begin();
     if (!touch.calibrated())
         touch.calibrate();
@@ -55,6 +56,7 @@ void loop() {
     lv_tick_inc(now - lastTick);
     lastTick = now;
     touch.poll();
+    touchAvailable(touch.calibrated());
     switch (takeAction()) {
     case UiAction::Setup:
         if (!tokn::configured())
@@ -66,6 +68,7 @@ void loop() {
     case UiAction::Reset:
         if (tokn::clearConfig()) {
             touch.clear();
+            resetUI();
             ESP.restart();
         }
         break;

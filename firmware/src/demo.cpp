@@ -2,242 +2,405 @@
 #include "core/receiver.h"
 #include <cstdio>
 #include <cstring>
+#ifdef ARDUINO
+#include <Preferences.h>
+#endif
 
+LV_FONT_DECLARE(golos19)
+LV_FONT_DECLARE(golos24)
+LV_FONT_DECLARE(golos36)
 namespace {
-const uint8_t menu[] = {
-#include "menu.inc"
+enum Page { Overview, Activity, Settings, Visibility, Confirm, Setup };
+enum Flag : unsigned {
+    English = 1,
+    Auto = 2,
+    PC = 4,
+    Laptop = 8,
+    Codex = 16,
+    OpenCode = 32,
+    Polza = 64
 };
-
-// T05 preview is a separate, explicitly synthetic screen. Decode only
-// into the current LVGL stripe, with no full-screen allocation in PSRAM.
-bool cursorOn;
-constexpr lv_area_t cursorArea{170, 283, 180, 302};
-void paint(lv_event_t *event) {
-    auto *ctx = lv_event_get_draw_ctx(event);
-    const auto &clip = *ctx->clip_area;
-    const auto &buf = *ctx->buf_area;
-    auto *dst = static_cast<lv_color_t *>(ctx->buf);
-    unsigned pos = 0;
-    for (size_t i = 192; i < sizeof menu; i += 2) {
-        unsigned end = pos + menu[i];
-        if (end <= unsigned(clip.y1) * 480) {
-            pos = end;
-            continue;
-        }
-        if (pos >= unsigned(clip.y2 + 1) * 480)
-            break;
-        const auto *c = menu + menu[i + 1] * 3;
-        auto color = lv_color_make(c[0], c[1], c[2]);
-        for (; pos < end; ++pos) {
-            int x = pos % 480, y = pos / 480;
-            if (x >= clip.x1 && x <= clip.x2 && y >= clip.y1 && y <= clip.y2)
-                dst[(y - buf.y1) * lv_area_get_width(&buf) + x - buf.x1] =
-                    cursorOn && x >= cursorArea.x1 && x <= cursorArea.x2 && y >= cursorArea.y1 &&
-                            y <= cursorArea.y2
-                        ? lv_color_hex(0x63f5ac)
-                        : color;
-        }
-    }
-}
-
-enum Page { Menu, Overview, Activity, Settings, Confirm, Setup, Init };
-Page page = Init, drawn = Init;
+constexpr unsigned defaults = PC | Laptop | Codex | OpenCode | Polza;
+unsigned flags = defaults;
+Page page = Overview;
 UiAction action = UiAction::None;
-bool paired, demo, automatic = true;
-uint32_t changed, blink;
-lv_obj_t *lines[6];
+bool paired, dirty = true, started, unavailable;
+uint32_t changed;
 char info[80]{}, password[32]{};
+constexpr unsigned bg = 0x0b141f, paper = 0xf5f8ff, muted = 0xadc2d4, tile = 0x203348,
+                   mint = 0x69e5ce, gold = 0xffc26e, blue = 0x95bdff;
 
+bool on(Flag bit) { return flags & bit; }
+const char *tr(const char *ru, const char *en) { return on(English) ? en : ru; }
 void go(Page next) {
     page = next;
     changed = lv_tick_get();
+    dirty = true;
 }
-
+void toggle(Flag bit) {
+    flags ^= bit;
+    dirty = true;
+#ifdef ARDUINO
+    Preferences store;
+    if (store.begin("tokn-ui", false)) {
+        store.putUInt("options", flags);
+        store.end();
+    }
+#endif
+}
 void input(lv_event_t *e) {
     bool hold = lv_event_get_code(e) == LV_EVENT_LONG_PRESSED;
     lv_point_t p{};
     lv_indev_get_point(lv_indev_get_act(), &p);
-    if (page == Setup) {
-        if (hold)
-            action = UiAction::StopSetup;
-    } else if (page == Confirm) {
-        if (hold && p.y >= 240)
+    if (page == Confirm) {
+        if (hold && p.y >= 252)
             action = UiAction::Reset;
         else
             go(Settings);
-    } else if (page == Settings) {
-        if (p.y < 60 || p.y >= 258)
-            go(demo ? Menu : Overview);
-        else if (p.y < 110 && !paired)
-            action = UiAction::Setup;
-        else if (p.y >= 110 && p.y < 160) {
-            action = UiAction::Calibrate;
-            go(Overview);
-        } else if (p.y >= 160 && p.y < 210)
-            automatic = !automatic;
-        else if (p.y >= 210)
-            go(Confirm);
-    } else if (hold)
-        go(Settings);
-    else
-        go(page == Menu ? Overview : page == Overview ? Activity : demo ? Menu : Overview);
-}
-
-void line(int i, const char *s) {
-    if (strcmp(lv_label_get_text(lines[i]), s))
-        lv_label_set_text(lines[i], s);
-}
-
-void build() {
-    auto *root = lv_scr_act();
-    if (drawn == Init) {
-        lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_style_bg_color(root, lv_color_hex(0x091116), 0);
-        lv_obj_add_event_cb(root, input, LV_EVENT_SHORT_CLICKED, nullptr);
-        lv_obj_add_event_cb(root, input, LV_EVENT_LONG_PRESSED, nullptr);
-    }
-    lv_obj_clean(root);
-    drawn = page;
-    if (page == Menu) {
-        auto *image = lv_obj_create(root);
-        lv_obj_remove_style_all(image);
-        lv_obj_clear_flag(image, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_size(image, 480, 320);
-        lv_obj_add_event_cb(image, paint, LV_EVENT_DRAW_MAIN, nullptr);
-        cursorOn = true;
-        blink = lv_tick_get();
         return;
     }
-    for (int i = 0; i < 6; ++i) {
-        auto *obj = lines[i] = lv_label_create(root);
-        lv_label_set_text(obj, "");
-        lv_obj_set_width(obj, 450);
-        lv_label_set_long_mode(obj, LV_LABEL_LONG_CLIP);
-        lv_obj_set_height(obj, 34);
-        lv_obj_set_style_text_font(obj, &lv_font_montserrat_24, 0);
-        lv_obj_set_style_text_color(obj,
-                                    lv_color_hex(i == 0   ? 0x63f5ac
-                                                 : i == 5 ? 0x75d9ff
-                                                          : 0xedf6fa),
-                                    0);
-        lv_obj_set_pos(obj, 15, 16 + i * 50);
+    if (hold)
+        return;
+    if (page == Setup) {
+        if (p.y >= 252)
+            action = UiAction::StopSetup;
+        return;
+    }
+    if (page == Visibility) {
+        if (p.y >= 252) {
+            go(Settings);
+            return;
+        }
+        if (p.y >= 54) {
+            const Flag options[] = {PC, Laptop, Codex, OpenCode, Polza};
+            int i = ((p.y - 54) / 66) * 2 + p.x / 240;
+            if (i < 5)
+                toggle(options[i]);
+        }
+        return;
+    }
+    if (p.y >= 252) {
+        go(Page(p.x / 160));
+        return;
+    }
+    if (page != Settings || p.y < 54)
+        return;
+    switch (((p.y - 54) / 66) * 2 + p.x / 240) {
+    case 0:
+        go(Visibility);
+        break;
+    case 1:
+        toggle(English);
+        break;
+    case 2:
+        if (!paired)
+            action = UiAction::Setup;
+        break;
+    case 3:
+        action = UiAction::Calibrate;
+        go(Overview);
+        break;
+    case 4:
+        toggle(Auto);
+        break;
+    case 5:
+        go(Confirm);
+        break;
     }
 }
-
-void age(int i, const char *name, const tokn::Status &s) {
-    char text[64];
-    if (s.seq)
-        snprintf(text, sizeof text, "%s  %s  %llus", name, s.online ? "ON" : "OFF",
-                 (unsigned long long)(s.ageMs / 1000));
-    else
-        snprintf(text, sizeof text, "%s  %s", name, s.online ? "ON" : "--");
-    line(i, text);
+lv_obj_t *block(int x, int y, int w, int h, unsigned color, int radius = 0) {
+    auto *o = lv_obj_create(lv_scr_act());
+    lv_obj_remove_style_all(o);
+    lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_bg_color(o, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    if (radius)
+        lv_obj_set_style_radius(o, radius, 0);
+    return o;
+}
+void text(int x, int y, int w, const char *s, unsigned color = paper,
+          const lv_font_t *font = &golos19, lv_text_align_t align = LV_TEXT_ALIGN_LEFT) {
+    auto *o = lv_label_create(lv_scr_act());
+    lv_obj_remove_style_all(o);
+    lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_text_font(o, font, 0);
+    lv_obj_set_style_text_color(o, lv_color_hex(color), 0);
+    lv_obj_set_style_text_align(o, align, 0);
+    lv_label_set_long_mode(o, LV_LABEL_LONG_CLIP);
+    lv_obj_set_size(o, w, font->line_height);
+    lv_obj_set_pos(o, x, y);
+    lv_label_set_text(o, s);
+}
+void button(int x, int y, int w, const char *s, bool active = false, unsigned ink = paper) {
+    block(x, y, w, 56, active ? mint : tile, 10);
+    text(x + 2, y + 15, w - 4, s, active ? bg : ink, &golos19, LV_TEXT_ALIGN_CENTER);
+}
+void option(int n, const char *s, bool active = false, unsigned ink = paper) {
+    button(10 + 240 * (n % 2), 59 + 66 * (n / 2), 220, s, active, ink);
+}
+void title(const char *s) { text(16, 10, 448, s, paper, &golos24); }
+const char *state(const char *s) {
+    if (!strcmp(s, "running"))
+        return tr("В работе", "Running");
+    if (!strcmp(s, "permission"))
+        return tr("Ждёт доступа", "Permission");
+    if (!strcmp(s, "error"))
+        return tr("Ошибка", "Error");
+    return tr("Ожидание", "Idle");
+}
+bool visible(const tokn::Session &s) { return on(!strcmp(s.tool, "codex") ? Codex : OpenCode); }
+void header(const tokn::View &v) {
+    int x = 16;
+    for (int i = 0; i < 2; ++i) {
+        if (!on(i ? Laptop : PC))
+            continue;
+        block(x, 21, 11, 11, v.sources[i].online ? mint : 0x627181, 6);
+        text(x + 18, 13, 104, i ? tr("Ноутбук", "Laptop") : tr("ПК", "Desktop"), muted);
+        x += 126;
+    }
+    if (x == 16)
+        text(16, 12, 120, "TOKN", mint);
+    text(265, 13, 198,
+         v.demo      ? tr("Демо", "Demo")
+         : v.waiting ? tr("Нет связи", "Offline")
+                     : "Live",
+         v.demo ? gold : mint, &golos19, LV_TEXT_ALIGN_RIGHT);
+    block(16, 50, 448, 1, tile);
+}
+void quota(const tokn::View &v, int x, bool week) {
+    const tokn::Quota *q = nullptr;
+    for (const auto &r : v.quotas)
+        if (!strcmp(r.provider, "codex") && r.window == (week ? 604800 : 18000) && r.visible) {
+            q = &r;
+            break;
+        }
+    char val[24] = "--";
+    if (q)
+        snprintf(val, sizeof val, "%.0f%%%s", q->remaining, q->stale ? "*" : "");
+    text(x, 98, 126, val, paper, &golos36);
+    text(x + 118, 112, 96, week ? tr("Неделя", "Week") : tr("5 часов", "5 hours"), muted, &golos19,
+         LV_TEXT_ALIGN_RIGHT);
+    block(x, 147, 214, 9, tile, 4);
+    if (q && q->remaining > 0) {
+        int width = int(q->remaining * 2.14 + 0.5);
+        block(x, 147, width < 1 ? 1 : width, 9, week ? blue : mint, 4);
+    }
+}
+const char *connection() { return !strcmp(info, "Offline") ? tr("Нет сети", "Offline") : info; }
+void dashboard(const tokn::View &v) {
+    header(v);
+    if (v.waiting) {
+        text(16, 86, 448, tr("Ждём данные", "Waiting for data"), paper, &golos24);
+        text(16, 126, 448, connection(), muted);
+        char clock[32];
+        snprintf(clock, sizeof clock, "%02u:%02u UTC", unsigned(v.utc / 3600 % 24),
+                 unsigned(v.utc / 60 % 60));
+        text(16, 159, 448, v.utc ? clock : tr("Синхронизация часов", "Syncing clock"), mint);
+        for (int i = 0; i < 2; ++i) {
+            if (!on(i ? Laptop : PC) || !v.sources[i].seq)
+                continue;
+            char age[48];
+            snprintf(age, sizeof age, "%s   %llus",
+                     i ? tr("Ноутбук", "Laptop") : tr("ПК", "Desktop"),
+                     (unsigned long long)(v.sources[i].ageMs / 1000));
+            text(16 + i * 230, 204, 217, age, muted);
+        }
+        return;
+    }
+    if (page == Activity) {
+        const tokn::Session *rows[12];
+        unsigned n = 0;
+        for (const auto &s : v.sessions)
+            if (visible(s))
+                rows[n++] = &s;
+        if (!n) {
+            text(16, 116, 448, tr("Нет активных сессий", "No active sessions"), muted, &golos24);
+            return;
+        }
+        unsigned first = 4 * ((lv_tick_elaps(changed) / 4000) % ((n + 3) / 4));
+        for (unsigned i = first; i < n && i < first + 4; i++) {
+            const auto &s = *rows[i];
+            int y = 63 + 48 * (i - first);
+            text(16, y, 140, !strcmp(s.tool, "codex") ? "Codex" : "OpenCode");
+            if (on(s.source == tokn::Desktop ? PC : Laptop))
+                text(156, y, 120,
+                     s.source == tokn::Desktop ? tr("ПК", "Desktop") : tr("Ноутбук", "Laptop"),
+                     muted);
+            text(275, y, 189, state(s.state), !strcmp(s.state, "running") ? mint : gold, &golos19,
+                 LV_TEXT_ALIGN_RIGHT);
+        }
+        return;
+    }
+    int y = 66;
+    if (on(Codex)) {
+        text(16, 59, 448, tr("Codex   /   Осталось", "Codex   /   Remaining"), paper, &golos24);
+        quota(v, 16, false);
+        quota(v, 250, true);
+        y = 173;
+    }
+    if (on(OpenCode)) {
+        const char *status = nullptr;
+        for (const auto &s : v.sessions)
+            if (!strcmp(s.tool, "opencode")) {
+                status = s.state;
+                if (!strcmp(status, "permission"))
+                    break;
+            }
+        text(16, y, 150, "OpenCode");
+        text(170, y, 294, status ? state(status) : tr("Нет сессий", "No sessions"),
+             status ? gold : muted, &golos19, LV_TEXT_ALIGN_RIGHT);
+        y += on(Codex) ? 37 : 54;
+    }
+    if (on(Polza)) {
+        char money[64] = "--";
+        for (const auto &b : v.balances)
+            if (!strcmp(b.provider, "polza")) {
+                snprintf(money, sizeof money, "%.2f %s%s", b.kopecks / 100., tr("руб.", "RUB"),
+                         b.stale ? "*" : "");
+                break;
+            }
+        text(16, y, 128, "Polza.ai");
+        text(144, y, 320, money, blue, &golos19, LV_TEXT_ALIGN_RIGHT);
+    }
+    if (!(flags & (Codex | OpenCode | Polza)))
+        text(16, 112, 448, tr("Выберите данные в настройках", "Choose data in Settings"), muted);
+}
+void build(const tokn::View &v) {
+    lv_obj_clean(lv_scr_act());
+    if (page == Visibility) {
+        title(tr("Показывать на экране", "Show on screen"));
+        option(0, tr("ПК", "Desktop"), on(PC));
+        option(1, tr("Ноутбук", "Laptop"), on(Laptop));
+        option(2, "Codex", on(Codex));
+        option(3, "OpenCode", on(OpenCode));
+        option(4, "Polza.ai", on(Polza));
+        button(10, 257, 460, tr("Готово", "Done"));
+        return;
+    }
+    if (page == Confirm) {
+        title(tr("Сброс настроек", "Reset settings"));
+        text(16, 82, 450,
+             tr("Удалить сеть, ключи и калибровку?", "Erase Wi-Fi, keys and calibration?"));
+        text(16, 145, 450, tr("Коснитесь здесь для отмены", "Tap here to cancel"), mint);
+        button(10, 257, 460, tr("Удерживайте для сброса", "Hold to reset"), false, gold);
+        return;
+    }
+    if (page == Setup) {
+        title(tr("Подключение Wi-Fi", "Wi-Fi setup"));
+        text(16, 66, 448, tr("Подключитесь к TOKN-Setup", "Join TOKN-Setup"));
+        text(16, 111, 448, password, mint, &golos24);
+        text(16, 175, 448, "http://192.168.4.1/");
+        button(10, 257, 460, tr("Отмена", "Cancel"));
+        return;
+    }
+    if (page == Settings) {
+        title(tr("Настройки", "Settings"));
+        option(0, tr("Что показывать", "Show / hide"));
+        option(1, tr("Язык   /   English", "Language   /   Рус"));
+        option(2, paired ? connection() : "Wi-Fi");
+        option(3, tr("Калибровка", "Calibrate"));
+        option(4, on(Auto) ? tr("Авто   Вкл", "Auto   On") : tr("Авто   Выкл", "Auto   Off"),
+               on(Auto));
+        option(5, tr("Сброс", "Reset"), false, gold);
+    } else
+        dashboard(v);
+    if (unavailable) {
+        button(8, 257, 464, tr("Коснитесь для калибровки", "Tap to calibrate"), true);
+        return;
+    }
+    button(8, 257, 144, tr("Обзор", "Overview"), page == Overview);
+    button(168, 257, 144, tr("Активность", "Activity"), page == Activity);
+    button(328, 257, 144, tr("Настройки", "Settings"), page == Settings);
 }
 } // namespace
-
+bool englishUI() { return on(English); }
+void initUI() {
+#ifdef ARDUINO
+    Preferences store;
+    if (store.begin("tokn-ui", true)) {
+        flags = store.getUInt("options", defaults);
+        store.end();
+    }
+#endif
+}
+void resetUI() {
+#ifdef ARDUINO
+    Preferences store;
+    if (store.begin("tokn-ui", false)) {
+        store.clear();
+        store.end();
+    }
+#endif
+    flags = defaults;
+    dirty = true;
+}
+void touchAvailable(bool ready) {
+    if (unavailable != !ready) {
+        unavailable = !ready;
+        dirty = true;
+    }
+}
 UiAction takeAction() {
     auto a = action;
     action = UiAction::None;
     return a;
 }
-
 void serviceDisplay(bool configured, const char *pass, const char *status) {
+    if (paired != configured || strcmp(info, status) || strcmp(password, pass))
+        dirty = true;
     paired = configured;
     snprintf(info, sizeof info, "%s", status);
+    snprintf(password, sizeof password, "%s", pass);
     if (*pass && page != Setup)
         go(Setup);
     if (!*pass && page == Setup)
         go(Settings);
-    snprintf(password, sizeof password, "%s", pass);
 }
-
 void updateDisplay(const tokn::View &v) {
-    if (page == Init || (demo != v.demo && page <= Activity))
-        go(v.demo ? Menu : Overview);
-    if (v.waiting && page == Activity)
+    if (!started) {
+        started = true;
+        auto *root = lv_scr_act();
+        lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_color(root, lv_color_hex(bg), 0);
+        lv_obj_add_event_cb(root, input, LV_EVENT_SHORT_CLICKED, nullptr);
+        lv_obj_add_event_cb(root, input, LV_EVENT_LONG_PRESSED, nullptr);
         go(Overview);
-    demo = v.demo;
+    }
     if (page == Confirm && lv_tick_elaps(changed) > 10000)
         go(Settings);
-    if (automatic && page <= Activity && lv_tick_elaps(changed) >= 12000 && !v.waiting)
-        go(page == Menu ? Overview : page == Overview ? Activity : demo ? Menu : Overview);
-    if (page != drawn)
-        build();
-    char text[96];
-    if (page == Menu) {
-        if (lv_tick_elaps(blink) >= 550) {
-            blink = lv_tick_get();
-            cursorOn = !cursorOn;
-            _lv_inv_area(lv_disp_get_default(),
-                         &cursorArea); // LVGL 8.4 exact rectangle (no transform margin)
-        }
-    } else if (page == Settings) {
-        line(0, "$ settings");
-        line(1, paired ? info : "> Wi-Fi setup");
-        line(2, "> Calibrate touch");
-        line(3, automatic ? "> Auto pages   ON" : "> Auto pages   OFF");
-        line(4, "> Reset settings");
-        line(5, "< Back");
-    } else if (page == Setup) {
-        line(0, "$ Wi-Fi setup");
-        line(1, "Join TOKN-Setup");
-        line(2, password);
-        line(3, "http://192.168.4.1/");
-        line(5, "Hold to cancel");
-    } else if (page == Confirm) {
-        line(0, "$ Reset Wi-Fi, keys and touch?");
-        line(2, "Tap to cancel");
-        line(5, "Hold here to erase");
-    } else if (v.waiting) {
-        line(0, "$ WAITING");
-        age(1, "Desktop", v.sources[0]);
-        age(2, "Laptop", v.sources[1]);
-        if (v.utc)
-            snprintf(text, sizeof text, "%02u:%02u UTC", unsigned(v.utc / 3600 % 24),
-                     unsigned(v.utc / 60 % 60));
-        else
-            strcpy(text, "Clock pending");
-        line(3, text);
-        line(4, info);
-        line(5, "Hold for settings");
-    } else if (page == Activity) {
-        line(0, demo ? "$ activity  [DEMO]" : "$ activity");
-        const size_t groups = (v.sessions.count + 3) / 4;
-        size_t first = groups ? 4 * ((lv_tick_elaps(changed) / 4000) % groups) : 0;
-        for (size_t i = 0; i < 4; i++) {
-            if (first + i >= v.sessions.count)
-                line(i + 1, i == 0 ? "No sessions" : "");
-            else {
-                const auto &s = v.sessions.items[first + i];
-                snprintf(text, sizeof text, "%s  %s  %s",
-                         s.source == tokn::Desktop ? "PC" : "Laptop", s.tool, s.state);
-                line(i + 1, text);
-            }
-        }
-        line(5, "Tap for next   /   Hold for setup");
-    } else {
-        line(0, demo ? "$ overview  [DEMO]" : "$ overview  LIVE");
-        age(1, "Desktop", v.sources[0]);
-        age(2, "Laptop", v.sources[1]);
+    if (on(Auto) && page <= Activity && !v.waiting && lv_tick_elaps(changed) >= 12000)
+        go(page == Overview ? Activity : Overview);
+    static tokn::View last{};
+    static unsigned group;
+    unsigned next = page == Activity && v.sessions.count > 4 ? lv_tick_elaps(changed) / 4000 : 0;
+    if (page <= Activity &&
+        (last.demo != v.demo || last.waiting != v.waiting ||
+         (v.waiting && (last.utc / 60 != v.utc / 60 ||
+                        last.sources[0].ageMs / 1000 != v.sources[0].ageMs / 1000 ||
+                        last.sources[1].ageMs / 1000 != v.sources[1].ageMs / 1000)) ||
+         last.sources[0].online != v.sources[0].online ||
+         last.sources[1].online != v.sources[1].online ||
+         memcmp(&last.sessions, &v.sessions, sizeof v.sessions) ||
+         memcmp(&last.balances, &v.balances, sizeof v.balances) || next != group))
+        dirty = true;
+    if (page <= Activity) {
 
-        char shortQ[16] = "--", longQ[16] = "--";
-        for (const auto &q : v.quotas) {
-            if (strcmp(q.provider, "codex") || !q.visible ||
-                (q.window != 18000 && q.window != 604800))
-                continue;
-            snprintf(q.window == 18000 ? shortQ : longQ, 16, "%.0f%%%s", q.remaining,
-                     q.stale ? "*" : "");
+        if (last.quotas.count != v.quotas.count)
+            dirty = true;
+        for (size_t i = 0; i < v.quotas.count; i++) {
+            const auto &q = v.quotas.items[i], &before = last.quotas.items[i];
+            if (q.visible != before.visible || q.remaining != before.remaining ||
+                q.window != before.window || q.stale != before.stale ||
+                strcmp(q.provider, before.provider))
+                dirty = true;
         }
-        snprintf(text, sizeof text, "Codex   5h %s    7d %s", shortQ, longQ);
-        line(3, text);
-        strcpy(text, "Polza   --");
-        for (const auto &b : v.balances)
-            if (!strcmp(b.provider, "polza")) {
-                snprintf(text, sizeof text, "Polza   %.2f RUB%s", b.kopecks / 100.0,
-                         b.stale ? "*" : "");
-                break;
-            }
-        line(4, text);
-        line(5, "Tap for activity   /   Hold for setup");
+    }
+    if (dirty) {
+        last = v;
+        group = next;
+        build(v);
+        dirty = false;
     }
 }

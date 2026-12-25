@@ -1,3 +1,5 @@
+#include <cstdio>
+#include <cstdlib>
 #undef NDEBUG
 #include <cassert>
 #include <vector>
@@ -81,54 +83,36 @@ int main() {
     tokn::View view;
     receiver.view(view, 0, 0);
     updateDisplay(view);
-    assert(lv_obj_get_child_cnt(lv_scr_act()) == 1);
-    lv_refr_now(nullptr);
-    assert(!bus.active && bus.commands.size() == 16 * 3);
-    for (unsigned i = 0; i < 16; ++i) {
-        const auto &pixels = bus.commands.at(i * 3 + 2);
-        assert(pixels.front() == 0x2c && pixels.size() == 1 + 480 * 20 * 3);
-    }
-    auto at = [&](int x, int y) {
-        const auto &data = bus.commands.at((y / 20) * 3 + 2);
-        auto p = data.begin() + 1 + 3 * ((y % 20) * 480 + x);
-        return Bytes(p, p + 3);
+    auto has = [](const char *s) {
+        auto *root = lv_scr_act();
+        for (unsigned i = 0; i < lv_obj_get_child_cnt(root); i++) {
+            auto *obj = lv_obj_get_child(root, i);
+            if (lv_obj_check_type(obj, &lv_label_class) && strstr(lv_label_get_text(obj), s))
+                return true;
+        }
+        return false;
     };
-    assert(at(20, 70) != at(0, 0));     // Mint selection over dark background.
-    assert(at(20, 70) == at(172, 285)); // Cursor.
-    bus.commands.clear();
-    lv_tick_inc(1001);
-    updateDisplay(view);
-    lv_timer_handler();
-    lv_refr_now(nullptr);
-    size_t bytes = 0;
-    for (const auto &cmd : bus.commands)
-        if (cmd.front() == 0x2c)
-            bytes += cmd.size() - 1;
-    assert(!bus.active && bytes == 11 * 20 * 3);
-    lv_tick_inc(12000);
-    updateDisplay(view);
-    assert(strstr(lv_label_get_text(lv_obj_get_child(lv_scr_act(), 0)), "DEMO"));
-    assert(strstr(lv_label_get_text(lv_obj_get_child(lv_scr_act(), 3)), "62%"));
-    lv_tick_inc(12000);
-    updateDisplay(view);
-    assert(strstr(lv_label_get_text(lv_obj_get_child(lv_scr_act(), 0)), "activity"));
-    view = {};
-    view.waiting = true;
-    updateDisplay(view);
-    assert(lv_obj_get_child_cnt(lv_scr_act()) == 6);
-    auto *summary = lv_obj_get_child(lv_scr_act(), 0);
-    assert(strstr(lv_label_get_text(summary), "WAITING"));
-    view.waiting = false;
-    view.sources[0] = {1, 1000, 0, true};
-    updateDisplay(view);
-    assert(strstr(lv_label_get_text(summary), "LIVE"));
-    assert(strstr(lv_label_get_text(lv_obj_get_child(lv_scr_act(), 1)), "ON  1s"));
-    lv_tick_inc(1100);
-    lv_timer_handler();
-
-    auto press = [&](int y, bool hold) {
-        probe.point = {128, lv_coord_t(y)};
-        for (int i = 0; i < (hold ? 18 : 2); ++i) {
+    auto capture = [&](const char *path) {
+        bus.commands.clear();
+        lv_obj_invalidate(lv_scr_act());
+        lv_refr_now(nullptr);
+        assert(!bus.active && bus.commands.size() == 48);
+        FILE *file = getenv("TOKN_PREVIEW") ? fopen(path, "wb") : nullptr;
+        if (file)
+            fprintf(file, "P6\n480 320\n255\n");
+        for (unsigned i = 0; i < 16; ++i) {
+            auto &pixels = bus.commands.at(i * 3 + 2);
+            assert(pixels.front() == 0x2c && pixels.size() == 1 + 480 * 20 * 3);
+            if (file)
+                fwrite(pixels.data() + 1, 1, pixels.size() - 1, file);
+        }
+        if (file)
+            fclose(file);
+        bus.commands.clear();
+    };
+    auto press = [&](int x, int y, bool hold = false) {
+        probe.point = {lv_coord_t(x), lv_coord_t(y)};
+        for (int i = 0; i < (hold ? 18 : 3); ++i) {
             probe.pressed = true;
             lv_tick_inc(40);
             updateDisplay(view);
@@ -138,18 +122,70 @@ int main() {
         lv_tick_inc(40);
         lv_timer_handler();
         updateDisplay(view);
+        bus.commands.clear();
     };
-    press(120, true);
-    press(80, false);
+    touchAvailable(false);
+    updateDisplay(view);
+    assert(has("Коснитесь"));
+    touchAvailable(true);
+    updateDisplay(view);
+    capture("overview.ppm");
+    assert(has("62%") && has("79%") && has("Polza") && has("Ноутбук"));
+    lv_tick_inc(12000);
+    updateDisplay(view);
+    lv_refr_now(nullptr);
+    assert(bus.commands.empty());
+    press(240, 280);
+    assert(has("В работе") && !has("62%"));
+    capture("activity.ppm");
+    press(390, 280);
+    assert(has("Калибровка"));
+    capture("settings.ppm");
+    press(80, 82);
+    press(85, 221);
+    press(318, 80);
+    capture("visibility.ppm");
+    press(200, 280);
+    press(70, 280);
+    assert(!has("Polza") && !has("Ноутбук") && has("62%"));
+    press(390, 280);
+    press(320, 82);
+    assert(englishUI() && has("Calibrate"));
+    press(70, 280);
+    capture("english.ppm");
+    assert(has("Overview") && !has("Laptop"));
+    press(390, 280);
+    press(320, 152);
+    assert(takeAction() == UiAction::Calibrate);
+    press(390, 280);
+    press(80, 152);
     assert(takeAction() == UiAction::Setup);
     serviceDisplay(false, "test-token", "Offline");
     updateDisplay(view);
-    press(20, true);
+    assert(has("test-token"));
+    press(200, 280);
     assert(takeAction() == UiAction::StopSetup);
     serviceDisplay(false, "", "Offline");
     updateDisplay(view);
-    press(230, false);
+    press(80, 220);
+    press(80, 280);
+    lv_tick_inc(12000);
+    updateDisplay(view);
+    assert(has("Running"));
+    press(390, 280);
+    press(340, 222);
     assert(takeAction() == UiAction::None);
-    press(285, true);
+    press(230, 280, true);
     assert(takeAction() == UiAction::Reset);
+    resetUI();
+    lv_tick_inc(11000);
+    updateDisplay(view);
+    press(80, 280);
+    view = {};
+    view.waiting = true;
+    updateDisplay(view);
+    assert(has("Ждём") && !has("62%"));
+    view.waiting = false;
+    updateDisplay(view);
+    assert(has("Live") && has("Polza"));
 }

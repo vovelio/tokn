@@ -1,3 +1,4 @@
+#include "display.h"
 #include "xpt.h"
 #include <Arduino.h>
 #include <Preferences.h>
@@ -63,8 +64,10 @@ void Xpt::calibrate() {
     lv_obj_set_style_bg_color(overlay, lv_color_hex(0x091116), 0);
     lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
     hint = lv_label_create(overlay);
+    lv_obj_set_style_text_font(hint, &golos19, 0);
     lv_obj_set_style_text_color(hint, lv_color_white(), 0);
-    lv_label_set_text(hint, "Tap each + with the stylus. Lift between taps.");
+    lv_label_set_text(hint, englishUI() ? "Tap each + with a stylus. Lift between taps."
+                                        : "Нажимайте на + и поднимайте стилус.");
     lv_obj_align(hint, LV_ALIGN_CENTER, 0, -60);
     marker = lv_label_create(overlay);
     lv_obj_set_style_text_font(marker, &lv_font_montserrat_24, 0);
@@ -84,7 +87,7 @@ void Xpt::finish() {
 
 void Xpt::poll() {
     const uint32_t now = millis();
-    if (overlay && now - progress >= 20000)
+    if (overlay && now - progress >= 45000)
         finish();
     if (now - last < 10)
         return;
@@ -106,7 +109,7 @@ void Xpt::poll() {
     quiet = 0;
     if (waitRelease)
         return;
-    if (!stable || !pen::near(previous, point, 70)) {
+    if (!stable || !pen::near(previous, point, overlay ? 70 : 110)) {
         previous = filtered = point;
         stable = 1;
         down = false;
@@ -118,6 +121,11 @@ void Xpt::poll() {
     if (stable < 5)
         ++stable;
     if (!overlay) {
+        // A raw press can restart calibration even without a coordinate map.
+        if (!ready && stable >= 5) {
+            calibrate();
+            return;
+        }
         down = stable >= 3;
         return;
     }
@@ -139,7 +147,7 @@ void Xpt::poll() {
             return;
         }
         index = 0;
-        lv_label_set_text(hint, "Check points. Tap again.");
+        lv_label_set_text(hint, englishUI() ? "Check points. Tap again." : "Повторите калибровку.");
     }
     auto target = pen::targets[index];
     lv_obj_align(marker, LV_ALIGN_CENTER, target.x - 240, target.y - 160);
