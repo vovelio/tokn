@@ -210,5 +210,12 @@ int main() {
     assert(has("2,4") && takeAction() == UiAction::None);
     serviceDisplay(true, "", "IP test");
     updateDisplay(view);
-    assert(has("Подключено"));
+    assert(has("Подключено") && has("Ключи и сеть"));
+    press(200, 210);
+    assert(takeAction() == UiAction::Setup);
+    serviceDisplay(true, "0123456789abcdef", "Offline");
+    updateDisplay(view);
+    assert(has("0123456789abcdef"));
+    press(200, 280);
+    assert(takeAction() == UiAction::StopSetup);
 }

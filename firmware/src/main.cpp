@@ -71,8 +71,11 @@ void loop() {
     touchAvailable(touch.calibrated());
     switch (takeAction()) {
     case UiAction::Setup:
-        if (!tokn::configured())
-            apError = !tokn::startPortal();
+        if (tokn::configured())
+            tokn::pauseNetwork();
+        apError = !tokn::startPortal();
+        if (apError && tokn::configured())
+            ESP.restart();
         break;
     case UiAction::Calibrate:
         touch.calibrate();
@@ -91,7 +94,8 @@ void loop() {
         break;
     }
     tokn::pollPortal();
-    tokn::pollNetwork(view);
+    if (!*tokn::portalPassword())
+        tokn::pollNetwork(view);
     monitor(now);
     serviceDisplay(tokn::configured(), tokn::portalPassword(), status);
     if (!touch.calibrating())

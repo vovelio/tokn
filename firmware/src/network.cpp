@@ -95,6 +95,26 @@ void startNetwork() {
     receiver = &state;
 }
 
+void copyPairing(Config &out) {
+    // The setup portal only needs existing pairing data, never the home password.
+    out = {};
+    out.version = config.version;
+    out.hasReceived = config.hasReceived;
+    for (unsigned i = 0; i < 2; ++i) {
+        out.keys[i] = config.keys[i];
+        out.paired[i] = config.paired[i];
+    }
+}
+
+void pauseNetwork() {
+    server.stop();
+    if (announced)
+        MDNS.end();
+    serving = announced = false;
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect(true, false);
+}
+
 void pollNetwork(View &view) {
     const uint64_t ms = esp_timer_get_time() / 1000;
     const time_t now = time(nullptr);

@@ -28,11 +28,11 @@ a{color:#63f5ac}select,input:not([type=checkbox]){box-sizing:border-box;width:10
 %s</html>)html";
 
 constexpr char keys[] = R"html(<h1>TOKN</h1>
-<p>Скачайте оба ключа и сохраните их отдельно для ПК и ноутбука.</p>
+<p>Скачайте ключ для своего компьютера. После настройки сети ключи можно получить снова через «Настройки → Wi-Fi → Ключи и сеть».</p>
 <form method="post"><input type="hidden" name="token" value="%s">
 <button formaction="/desktop">Ключ desktop</button>
 <button formaction="/laptop">Ключ laptop</button></form>
-<p><a href="/wifi">Далее → Выбрать сеть Wi-Fi</a></p>)html";
+<p><a href="/wifi">Выбрать или изменить сеть Wi-Fi</a></p>)html";
 
 constexpr char wifi[] = R"html(<a href="/">← Ключи подключения</a>
 <h1>Wi-Fi 2,4 ГГц</h1>
@@ -40,7 +40,7 @@ constexpr char wifi[] = R"html(<a href="/">← Ключи подключения
 <input type="hidden" name="token" value="%s">
 %s
 <label>Пароль<input required type="password" name="pass" minlength="8" maxlength="63"></label>
-<label><input required name="confirm" type="checkbox" value="yes"> Оба ключа сохранены</label>
+<p>Ключи компьютеров сохранятся при смене сети.</p>
 <p><button>Сохранить и перезапустить</button></p></form>)html";
 
 // Only update the options. Do not reload the form or interrupt the native picker.
@@ -231,6 +231,8 @@ void showPage(bool network, bool manual = false) {
     body.replace(body.find("%s"), 2, token);
     if (network)
         body.replace(body.find("%s"), 2, field);
+    else if (configured())
+        body += "<p>Если сеть менять не нужно, закройте точку доступа на экране TOKN. Устройство вернётся в домашнюю сеть.</p>";
     std::string html = page;
     html.replace(html.find("%s"), 2, body);
     reply("200 OK", html.c_str());
@@ -322,11 +324,9 @@ void handle() {
         return drop();
     char *ssid = body + 38;
     char *pass = strstr(ssid, "&pass=");
-    char *confirm = strstr(ssid, "&confirm=");
-    if (strncmp(ssid, "&ssid=", 6) || !pass || !confirm || pass >= confirm ||
-        strcmp(confirm, "&confirm=yes"))
+    if (strncmp(ssid, "&ssid=", 6) || !pass || strchr(pass + 6, '&'))
         return drop();
-    *pass = *confirm = 0;
+    *pass = 0;
     memset(pending.ssid, 0, sizeof pending.ssid);
     memset(pending.password, 0, sizeof pending.password);
     if (!decode(pending.ssid, sizeof pending.ssid, ssid + 6) || !pending.ssid[0] ||
@@ -359,6 +359,8 @@ void stopPortal() {
     mbedtls_platform_zeroize(&pending, sizeof pending);
     mbedtls_platform_zeroize(password, sizeof password);
     mbedtls_platform_zeroize(token, sizeof token);
+    if (configured())
+        ESP.restart(); // Resume the saved network after timeout or local close.
 }
 
 bool startPortal() {
@@ -375,8 +377,12 @@ bool startPortal() {
         return fail("radio");
     randomHex(password, 16);
     randomHex(token, 32);
-    pending.version = pending.paired[0] = pending.paired[1] = 1;
-    esp_fill_random(pending.keys, sizeof pending.keys);
+    if (configured()) {
+        copyPairing(pending);
+    } else {
+        pending.version = pending.paired[0] = pending.paired[1] = 1;
+        esp_fill_random(pending.keys, sizeof pending.keys);
+    }
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(80);

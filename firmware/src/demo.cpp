@@ -98,6 +98,8 @@ void input(lv_event_t *e) {
     if (page == Network) {
         if (!hold && p.y >= 252)
             go(Settings);
+        else if (!hold && p.y >= 184 && p.y < 245)
+            action = UiAction::Setup;
         return;
     }
     if (page == Confirm) {
@@ -405,7 +407,8 @@ void build(const tokn::View &v) {
         text(16, 115, 448,
              !strcmp(info, "Offline") ? tr("Проверьте сеть 2,4 ГГц", "Check your 2.4 GHz network")
                                       : tr("Подключено к сети", "Connected to Wi-Fi"));
-        text(16, 160, 448, tr("Сеть уже настроена", "Wi-Fi already configured"), muted);
+        text(16, 149, 448, tr("Связь с сетью прервётся на время", "Temporarily pauses Wi-Fi"), muted);
+        button(10, 187, 460, tr("Ключи и сеть", "Keys and network"), true);
         button(10, 257, 460, tr("Назад", "Back"));
         return;
     }

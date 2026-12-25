@@ -6,6 +6,8 @@
 
 static unsigned millis() { return 100; }
 static void mbedtls_platform_zeroize(void *p, size_t n) { memset(p, 0, n); }
+static bool paired = false;
+bool tokn::configured() { return paired; }
 static tokn::Config written{};
 bool tokn::saveConfig(const Config &c) {
     written = c;
@@ -77,6 +79,11 @@ int main() {
     }
     assert(count == maxNetworks && networks[count - 1].rssi == -89);
     assert(submit("/wifi", "").find("</html>") != string::npos);
+    paired = true;
+    pending.hasReceived = 1;
+    assert(submit("/", "").find("домашнюю сеть") != string::npos);
+    assert(submit("/wifi", "").find("confirm") == string::npos);
+    auto original = pending;
     for (int i = 0; i < 2; ++i) {
         string reply = submit(i ? "/laptop" : "/desktop", auth);
         assert(reply.substr(reply.find("\r\n\r\n") + 4) ==
@@ -84,9 +91,10 @@ int main() {
     }
     assert(submit("/save", string(38, 'x')).find("403") != string::npos);
     assert(!saved);
-    assert(submit("/save", auth + "&ssid=A&pass=short&confirm=yes").find("400") != string::npos);
+    assert(submit("/save", auth + "&ssid=A&pass=short").find("400") != string::npos);
     assert(!saved);
-    assert(submit("/save", auth + "&ssid=Test+AP&pass=sample%2Btest&confirm=yes").find("200 OK") !=
+    assert(submit("/save", auth + "&ssid=Test+AP&pass=sample%2Btest").find("200 OK") !=
            string::npos);
+    assert(written.hasReceived && !memcmp(written.keys, original.keys, sizeof written.keys));
     assert(saved && !strcmp(written.ssid, "Test AP") && !strcmp(written.password, "sample+test"));
 }

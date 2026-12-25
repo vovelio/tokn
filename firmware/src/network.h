@@ -7,5 +7,7 @@ bool saveConfig(const Config &config);
 bool clearConfig();
 bool configured();
 void startNetwork();
+void pauseNetwork();
+void copyPairing(Config &out);
 void pollNetwork(View &view);
 } // namespace tokn
