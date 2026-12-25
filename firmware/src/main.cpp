@@ -70,6 +70,12 @@ void loop() {
     touch.poll();
     touchAvailable(touch.calibrated());
     switch (takeAction()) {
+    case UiAction::Download:
+        tokn::downloadKey(true);
+        break;
+    case UiAction::CancelDownload:
+        tokn::downloadKey(false);
+        break;
     case UiAction::Setup:
         if (tokn::configured())
             tokn::pauseNetwork();
@@ -97,7 +103,7 @@ void loop() {
     if (!*tokn::portalPassword())
         tokn::pollNetwork(view);
     monitor(now);
-    serviceDisplay(tokn::configured(), tokn::portalPassword(), status);
+    serviceDisplay(tokn::configured(), tokn::portalPassword(), status, tokn::downloadCode());
     if (!touch.calibrating())
         updateDisplay(view);
     lv_timer_handler();

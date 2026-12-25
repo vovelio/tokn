@@ -106,6 +106,15 @@ void copyPairing(Config &out) {
     }
 }
 
+void downloadKey(bool enable) {
+    if (enable && serving && WiFi.isConnected())
+        server.allowDownload(config, esp_random(), esp_timer_get_time() / 1000);
+    else
+        server.cancelDownload();
+}
+
+const char *downloadCode() { return server.downloadCode(); }
+
 void pauseNetwork() {
     server.stop();
     if (announced)

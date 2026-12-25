@@ -8,6 +8,8 @@ bool clearConfig();
 bool configured();
 void startNetwork();
 void pauseNetwork();
+void downloadKey(bool enable);
+const char *downloadCode();
 void copyPairing(Config &out);
 void pollNetwork(View &view);
 } // namespace tokn

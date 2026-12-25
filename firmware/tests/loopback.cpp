@@ -5,7 +5,7 @@
 #include <thread>
 
 using namespace tokn;
-int main() {
+int main(int argc, char **) {
     signal(SIGPIPE, SIG_IGN);
     Config config{};
     for (int i = 0; i < 2; ++i) {
@@ -17,6 +17,9 @@ int main() {
     Http server;
     if (!server.start(0))
         return 1;
+    if (argc > 1)
+        server.allowDownload(config, 12345678, std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
     printf("%u\n", unsigned(server.port()));
     fflush(stdout);
     uint64_t desktop = 0, laptop = 0;

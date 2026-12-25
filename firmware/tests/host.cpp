@@ -210,7 +210,17 @@ int main() {
     assert(has("2,4") && takeAction() == UiAction::None);
     serviceDisplay(true, "", "IP test");
     updateDisplay(view);
-    assert(has("Подключено") && has("Ключи и сеть"));
+    assert(has("Получить ключ") && has("Изменить сеть"));
+    press(200, 145);
+    assert(takeAction() == UiAction::Download);
+    serviceDisplay(true, "", "IP test", "12345678");
+    updateDisplay(view);
+    assert(has("12345678") && has("tokn.local"));
+    press(200, 280);
+    assert(takeAction() == UiAction::CancelDownload);
+    serviceDisplay(true, "", "IP test");
+    updateDisplay(view);
+    press(80, 152);
     press(200, 210);
     assert(takeAction() == UiAction::Setup);
     serviceDisplay(true, "0123456789abcdef", "Offline");

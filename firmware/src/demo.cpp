@@ -27,7 +27,7 @@ Page page = Overview;
 UiAction action = UiAction::None;
 bool paired, dirty = true, started, unavailable;
 uint32_t changed;
-char info[80]{}, password[32]{};
+char info[80]{}, password[32]{}, pin[9]{};
 constexpr unsigned bg = 0x0b141f, paper = 0xf5f8ff, muted = 0xadc2d4, tile = 0x203348,
                    mint = 0x69e5ce, gold = 0xffc26e, blue = 0x95bdff;
 
@@ -96,10 +96,13 @@ void input(lv_event_t *e) {
     lv_point_t p{};
     lv_indev_get_point(lv_indev_get_act(), &p);
     if (page == Network) {
-        if (!hold && p.y >= 252)
+        if (!hold && p.y >= 252) {
+            action = UiAction::CancelDownload;
             go(Settings);
-        else if (!hold && p.y >= 184 && p.y < 245)
+        } else if (!hold && !*pin && p.y >= 184 && p.y < 245)
             action = UiAction::Setup;
+        else if (!hold && !*pin && p.y >= 117 && p.y < 177 && strcmp(info, "Offline"))
+            action = UiAction::Download;
         return;
     }
     if (page == Confirm) {
@@ -404,11 +407,17 @@ void build(const tokn::View &v) {
     if (page == Network) {
         title("Wi-Fi");
         text(16, 65, 448, connection(), mint, &golos24);
-        text(16, 115, 448,
-             !strcmp(info, "Offline") ? tr("Проверьте сеть 2,4 ГГц", "Check your 2.4 GHz network")
-                                      : tr("Подключено к сети", "Connected to Wi-Fi"));
-        text(16, 149, 448, tr("Связь с сетью прервётся на время", "Temporarily pauses Wi-Fi"), muted);
-        button(10, 187, 460, tr("Ключи и сеть", "Keys and network"), true);
+        if (*pin) {
+            text(16, 110, 448, "http://tokn.local/", paper, &golos24);
+            text(16, 150, 448, pin, mint, &golos36);
+            text(16, 207, 448, tr("Один ключ за 2 минуты", "One key within 2 minutes"), muted);
+        } else {
+            if (!strcmp(info, "Offline"))
+                text(16, 128, 448, tr("Проверьте сеть 2,4 ГГц", "Check your 2.4 GHz network"));
+            else
+                button(10, 118, 460, tr("Получить ключ", "Download key"), true);
+            button(10, 187, 460, tr("Изменить сеть", "Change network"));
+        }
         button(10, 257, 460, tr("Назад", "Back"));
         return;
     }
@@ -467,7 +476,11 @@ UiAction takeAction() {
     action = UiAction::None;
     return a;
 }
-void serviceDisplay(bool configured, const char *pass, const char *status) {
+void serviceDisplay(bool configured, const char *pass, const char *status, const char *code) {
+    if (strcmp(pin, code)) {
+        snprintf(pin, sizeof pin, "%s", code);
+        dirty = true;
+    }
     if (paired != configured || strcmp(info, status) || strcmp(password, pass))
         dirty = true;
     paired = configured;

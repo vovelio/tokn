@@ -13,7 +13,7 @@ DESKTOP = (Path(__file__).resolve().parents[2] / "examples/desktop.json").read_b
 
 class HTTP(unittest.TestCase):
     def setUp(self):
-        server = subprocess.Popen([sys.argv[1]], stdout=subprocess.PIPE)
+        server = subprocess.Popen([sys.argv[1]] + (["pair"] if self._testMethodName.startswith("test_pair") else []), stdout=subprocess.PIPE)
         self.addCleanup(server.stdout.close)
         self.addCleanup(server.wait, timeout=3)
         self.addCleanup(server.terminate)
@@ -37,6 +37,32 @@ class HTTP(unittest.TestCase):
                 return r.status, r.read()
         finally:
             c.close()
+
+    def key(self, code="12345678", source="desktop", origin="http://tokn.local"):
+        c = HTTPConnection("127.0.0.1", self.port, timeout=3)
+        c.request("POST", "/key", f"code={code}&key={source}", {
+            "Host": "tokn.local", "Origin": origin,
+            "Content-Type": "application/x-www-form-urlencoded"})
+        with c.getresponse() as r:
+            return r.status, r.read()
+
+    def test_closed(self):
+        self.assertEqual(self.key()[0], 403)
+
+    def test_pair_download(self):
+        self.assertEqual(self.key(origin="http://wrong.invalid")[0], 400)
+        self.assertEqual(self.key(code="00000000")[0], 403)
+        self.assertEqual(self.key(), (200, KEY))
+        self.assertEqual(self.key()[0], 403)
+        self.assertEqual(self.request()[0], 200)
+
+    def test_pair_laptop(self):
+        self.assertEqual(self.key(source="laptop"), (200, bytes(range(32,64))))
+
+    def test_pair_limit(self):
+        for _ in range(3):
+            self.assertEqual(self.key(code="00000000")[0], 403)
+        self.assertEqual(self.key()[0], 403)
 
     def test_wire(self):
         status, body = self.request()

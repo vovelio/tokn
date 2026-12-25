@@ -28,7 +28,7 @@ a{color:#63f5ac}select,input:not([type=checkbox]){box-sizing:border-box;width:10
 %s</html>)html";
 
 constexpr char keys[] = R"html(<h1>TOKN</h1>
-<p>Скачайте ключ для своего компьютера. После настройки сети ключи можно получить снова через «Настройки → Wi-Fi → Ключи и сеть».</p>
+<p>Скачайте ключ для своего компьютера. После настройки сети ключи можно получить снова через «Настройки → Wi-Fi → Получить ключ».</p>
 <form method="post"><input type="hidden" name="token" value="%s">
 <button formaction="/desktop">Ключ desktop</button>
 <button formaction="/laptop">Ключ laptop</button></form>
