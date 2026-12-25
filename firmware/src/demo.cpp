@@ -1,6 +1,7 @@
 #include "display.h"
 #include "core/receiver.h"
 #include <cstdio>
+#include <initializer_list>
 #include <cstring>
 #ifdef ARDUINO
 #include <Preferences.h>
@@ -10,7 +11,7 @@ LV_FONT_DECLARE(golos19)
 LV_FONT_DECLARE(golos24)
 LV_FONT_DECLARE(golos36)
 namespace {
-enum Page { Overview, Activity, Settings, Visibility, Confirm, Setup };
+enum Page { Overview, Activity, Settings, Visibility, Confirm, Setup, Network };
 enum Flag : unsigned {
     English = 1,
     Auto = 2,
@@ -48,10 +49,57 @@ void toggle(Flag bit) {
     }
 #endif
 }
+
+// The receiver replaces its view on every loop. Keep identifiers, never pointers into it.
+struct Card {
+    Flag tool;
+    tokn::Source source;
+    char id[49];
+};
+Card cards[14]{};
+unsigned count, selected;
+bool waiting;
+void syncCards(const tokn::View &v) {
+    Card old = cards[selected];
+    count = selected = 0;
+    waiting = v.waiting;
+    for (Flag tool : {Codex, OpenCode}) {
+        if (!on(tool))
+            continue;
+        unsigned start = count;
+        for (const auto &session : v.sessions) {
+            if (strcmp(session.tool, tool == Codex ? "codex" : "opencode"))
+                continue;
+            auto &c = cards[count++];
+            c.tool = tool;
+            c.source = session.source;
+            strcpy(c.id, session.id);
+        }
+        if (start == count)
+            cards[count++] = {tool, tokn::Unknown, {}};
+        if (old.tool == tool) {
+            selected = start;
+            for (unsigned i = start; i < count; i++)
+                if (cards[i].source == old.source && !strcmp(cards[i].id, old.id))
+                    selected = i;
+        }
+    }
+}
+void step(int direction) {
+    if (count > 1) {
+        selected = (selected + count + direction) % count;
+        go(Activity);
+    }
+}
 void input(lv_event_t *e) {
     bool hold = lv_event_get_code(e) == LV_EVENT_LONG_PRESSED;
     lv_point_t p{};
     lv_indev_get_point(lv_indev_get_act(), &p);
+    if (page == Network) {
+        if (!hold && p.y >= 252)
+            go(Settings);
+        return;
+    }
     if (page == Confirm) {
         if (hold && p.y >= 252)
             action = UiAction::Reset;
@@ -83,6 +131,26 @@ void input(lv_event_t *e) {
         go(Page(p.x / 160));
         return;
     }
+    if (page == Activity && !waiting && p.y >= 175) {
+        if (p.x < 152)
+            step(-1);
+        else if (p.x >= 328)
+            step(1);
+        return;
+    }
+    if (page == Overview && !waiting && p.y >= 54) {
+        const int top = on(Codex) ? 165 : 54;
+        Flag target = p.y < top ? Codex : OpenCode;
+        if (target == OpenCode && p.y >= top + (on(Codex) ? 40 : 54))
+            return;
+        for (unsigned i = 0; i < count; i++)
+            if (cards[i].tool == target) {
+                selected = i;
+                go(Activity);
+                break;
+            }
+        return;
+    }
     if (page != Settings || p.y < 54)
         return;
     switch (((p.y - 54) / 66) * 2 + p.x / 240) {
@@ -95,6 +163,8 @@ void input(lv_event_t *e) {
     case 2:
         if (!paired)
             action = UiAction::Setup;
+        else
+            go(Network);
         break;
     case 3:
         action = UiAction::Calibrate;
@@ -150,7 +220,7 @@ const char *state(const char *s) {
         return tr("Ошибка", "Error");
     return tr("Ожидание", "Idle");
 }
-bool visible(const tokn::Session &s) { return on(!strcmp(s.tool, "codex") ? Codex : OpenCode); }
+
 void header(const tokn::View &v) {
     int x = 16;
     for (int i = 0; i < 2; ++i) {
@@ -210,26 +280,46 @@ void dashboard(const tokn::View &v) {
         return;
     }
     if (page == Activity) {
-        const tokn::Session *rows[12];
-        unsigned n = 0;
-        for (const auto &s : v.sessions)
-            if (visible(s))
-                rows[n++] = &s;
-        if (!n) {
-            text(16, 116, 448, tr("Нет активных сессий", "No active sessions"), muted, &golos24);
+        if (!count) {
+            text(16, 112, 448, tr("Включите Codex или OpenCode", "Enable Codex or OpenCode"),
+                 muted);
             return;
         }
-        unsigned first = 4 * ((lv_tick_elaps(changed) / 4000) % ((n + 3) / 4));
-        for (unsigned i = first; i < n && i < first + 4; i++) {
-            const auto &s = *rows[i];
-            int y = 63 + 48 * (i - first);
-            text(16, y, 140, !strcmp(s.tool, "codex") ? "Codex" : "OpenCode");
-            if (on(s.source == tokn::Desktop ? PC : Laptop))
-                text(156, y, 120,
-                     s.source == tokn::Desktop ? tr("ПК", "Desktop") : tr("Ноутбук", "Laptop"),
-                     muted);
-            text(275, y, 189, state(s.state), !strcmp(s.state, "running") ? mint : gold, &golos19,
-                 LV_TEXT_ALIGN_RIGHT);
+        const Card &card = cards[selected];
+        const auto *name = card.tool == Codex ? "Codex" : "OpenCode";
+        text(16, 60, 172, name, card.tool == Codex ? mint : blue, &golos24);
+        const tokn::Session *item = nullptr;
+        for (const auto &s : v.sessions)
+            if (s.source == card.source && !strcmp(s.id, card.id)) {
+                item = &s;
+                break;
+            }
+        if (item) {
+            text(192, 65, 272, state(item->state), !strcmp(item->state, "running") ? mint : gold,
+                 &golos19, LV_TEXT_ALIGN_RIGHT);
+            const char *model = !strcmp(item->model, "gpt")    ? "GPT"
+                                : !strcmp(item->model, "qwen") ? "Qwen"
+                                                               : item->model;
+            text(16, 98, 448, *model ? model : tr("Модель неизвестна", "Unknown model"), paper,
+                 &golos24);
+            const char *src = item->source == tokn::Desktop
+                                  ? (on(PC) ? tr("ПК", "Desktop") : "")
+                                  : (on(Laptop) ? tr("Ноутбук", "Laptop") : "");
+            char details[96];
+            if (item->hasTokens)
+                snprintf(details, sizeof details, "%s%s%llu %s", src, *src ? "   /   " : "",
+                         (unsigned long long)item->tokens, tr("токенов", "tokens"));
+            else
+                snprintf(details, sizeof details, "%s", src);
+            text(16, 139, 448, details, muted);
+        } else
+            text(16, 109, 448, tr("Нет активных сессий", "No active sessions"), muted);
+        char pos[24];
+        snprintf(pos, sizeof pos, "%u / %u", selected + 1, count);
+        text(154, 198, 172, pos, muted, &golos19, LV_TEXT_ALIGN_CENTER);
+        if (count > 1) {
+            button(8, 183, 144, tr("<   Назад", "<   Prev"));
+            button(328, 183, 144, tr("Далее   >", "Next   >"));
         }
         return;
     }
@@ -267,6 +357,19 @@ void dashboard(const tokn::View &v) {
     if (!(flags & (Codex | OpenCode | Polza)))
         text(16, 112, 448, tr("Выберите данные в настройках", "Choose data in Settings"), muted);
 }
+void qr(int x, const char *label, const char *value, const char *fallback) {
+    text(x, 3, 240, label, paper, &golos19, LV_TEXT_ALIGN_CENTER);
+    block(x + 24, 33, 192, 192, 0xffffff);
+    auto *code = lv_qrcode_create(lv_scr_act(), 144, lv_color_black(), lv_color_white());
+    lv_obj_clear_flag(code, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(code, x + 48, 57);
+    if (lv_qrcode_update(code, value, strlen(value)) != LV_RES_OK) {
+        lv_obj_del(code);
+        text(x + 24, 111, 192, tr("Введите вручную", "Enter manually"), bg, &golos19,
+             LV_TEXT_ALIGN_CENTER);
+    }
+    text(x, 226, 240, fallback, mint, &golos19, LV_TEXT_ALIGN_CENTER);
+}
 void build(const tokn::View &v) {
     lv_obj_clean(lv_scr_act());
     if (page == Visibility) {
@@ -288,18 +391,32 @@ void build(const tokn::View &v) {
         return;
     }
     if (page == Setup) {
-        title(tr("Подключение Wi-Fi", "Wi-Fi setup"));
-        text(16, 66, 448, tr("Подключитесь к TOKN-Setup", "Join TOKN-Setup"));
-        text(16, 111, 448, password, mint, &golos24);
-        text(16, 175, 448, "http://192.168.4.1/");
-        button(10, 257, 460, tr("Отмена", "Cancel"));
+        // A temporary hex passphrase, never the owner's network credentials.
+        char wifi[80];
+        snprintf(wifi, sizeof wifi, "WIFI:T:WPA;S:TOKN-Setup;P:%s;;", password);
+        qr(0, "1   TOKN-Setup", wifi, password);
+        qr(240, tr("2   Настройка", "2   Setup"), "http://192.168.4.1/", "192.168.4.1");
+        button(10, 257, 460, tr("Закрыть точку доступа", "Stop access point"));
+        return;
+    }
+    if (page == Network) {
+        title("Wi-Fi");
+        text(16, 65, 448, connection(), mint, &golos24);
+        text(16, 115, 448,
+             !strcmp(info, "Offline") ? tr("Проверьте сеть 2,4 ГГц", "Check your 2.4 GHz network")
+                                      : tr("Подключено к сети", "Connected to Wi-Fi"));
+        text(16, 160, 448, tr("Сеть уже настроена", "Wi-Fi already configured"), muted);
+        button(10, 257, 460, tr("Назад", "Back"));
         return;
     }
     if (page == Settings) {
         title(tr("Настройки", "Settings"));
         option(0, tr("Что показывать", "Show / hide"));
         option(1, tr("Язык   /   English", "Language   /   Рус"));
-        option(2, paired ? connection() : "Wi-Fi");
+        option(2, paired ? (!strcmp(info, "Offline") ? tr("Wi-Fi   Нет сети", "Wi-Fi   Offline")
+                                                     : tr("Wi-Fi   В сети", "Wi-Fi   Online"))
+                  : !strcmp(info, "AP error") ? tr("Wi-Fi   Ошибка", "Wi-Fi   Error")
+                                              : "Wi-Fi");
         option(3, tr("Калибровка", "Calibrate"));
         option(4, on(Auto) ? tr("Авто   Вкл", "Auto   On") : tr("Авто   Выкл", "Auto   Off"),
                on(Auto));
@@ -311,7 +428,7 @@ void build(const tokn::View &v) {
         return;
     }
     button(8, 257, 144, tr("Обзор", "Overview"), page == Overview);
-    button(168, 257, 144, tr("Активность", "Activity"), page == Activity);
+    button(168, 257, 144, tr("Модели", "Models"), page == Activity);
     button(328, 257, 144, tr("Настройки", "Settings"), page == Settings);
 }
 } // namespace
@@ -370,11 +487,17 @@ void updateDisplay(const tokn::View &v) {
     }
     if (page == Confirm && lv_tick_elaps(changed) > 10000)
         go(Settings);
-    if (on(Auto) && page <= Activity && !v.waiting && lv_tick_elaps(changed) >= 12000)
-        go(page == Overview ? Activity : Overview);
+    if (on(Auto) && page <= Activity && !v.waiting && lv_tick_elaps(changed) >= 12000) {
+        if (page == Overview && count) {
+            selected = 0;
+            go(Activity);
+        } else if (page == Activity && selected + 1 < count)
+            step(1);
+        else
+            go(Overview);
+    }
     static tokn::View last{};
-    static unsigned group;
-    unsigned next = page == Activity && v.sessions.count > 4 ? lv_tick_elaps(changed) / 4000 : 0;
+
     if (page <= Activity &&
         (last.demo != v.demo || last.waiting != v.waiting ||
          (v.waiting && (last.utc / 60 != v.utc / 60 ||
@@ -383,7 +506,7 @@ void updateDisplay(const tokn::View &v) {
          last.sources[0].online != v.sources[0].online ||
          last.sources[1].online != v.sources[1].online ||
          memcmp(&last.sessions, &v.sessions, sizeof v.sessions) ||
-         memcmp(&last.balances, &v.balances, sizeof v.balances) || next != group))
+         memcmp(&last.balances, &v.balances, sizeof v.balances)))
         dirty = true;
     if (page <= Activity) {
 
@@ -399,7 +522,7 @@ void updateDisplay(const tokn::View &v) {
     }
     if (dirty) {
         last = v;
-        group = next;
+        syncCards(v);
         build(v);
         dirty = false;
     }

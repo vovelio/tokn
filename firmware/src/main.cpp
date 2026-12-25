@@ -12,6 +12,7 @@ Ili9488 panel(bus);
 Xpt touch;
 uint32_t lastTick;
 tokn::View view;
+bool apError;
 char status[48] = "Offline";
 
 void monitor(uint32_t now) {
@@ -22,7 +23,20 @@ void monitor(uint32_t now) {
     if (WiFi.isConnected())
         snprintf(status, sizeof status, "IP %s", WiFi.localIP().toString().c_str());
     else
-        strcpy(status, "Offline");
+        strcpy(status, apError ? "AP error" : "Offline");
+    // Only publish link state on USB, never credentials, SSIDs, or IP addresses.
+    static uint32_t reported;
+    if (!reported || now - reported >= 5000) {
+        reported = now;
+        Serial.printf("TOKN wifi=%s clients=%u touch=%d\n",
+                      *tokn::portalPassword() ? "setup"
+                      : apError               ? "error"
+                      : WiFi.isConnected()    ? "connected"
+                      : tokn::configured()    ? "offline"
+                                              : "unconfigured",
+                      *tokn::portalPassword() ? unsigned(WiFi.softAPgetStationNum()) : 0u,
+                      touch.calibrated());
+    }
 #ifdef TOKN_DIAGNOSTIC
     Serial.printf("SRAM free=%u min=%u PSRAM free=%u/%u stack=%u SPI pixels=%u windows=%u us=%u "
                   "STA=%d touch=%d\n",
@@ -37,9 +51,7 @@ void monitor(uint32_t now) {
 } // namespace
 
 void setup() {
-#ifdef TOKN_DIAGNOSTIC
     Serial.begin(115200);
-#endif
     bus.begin();
     lv_init();
     startDisplay(panel, touch);
@@ -60,7 +72,7 @@ void loop() {
     switch (takeAction()) {
     case UiAction::Setup:
         if (!tokn::configured())
-            tokn::startPortal();
+            apError = !tokn::startPortal();
         break;
     case UiAction::Calibrate:
         touch.calibrate();

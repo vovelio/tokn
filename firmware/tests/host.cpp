@@ -137,7 +137,19 @@ int main() {
     assert(bus.commands.empty());
     press(240, 280);
     assert(has("В работе") && !has("62%"));
-    capture("activity.ppm");
+    assert(has("GPT") && has("1 / 2"));
+    capture("codex.ppm");
+    press(387, 210);
+    assert(has("Qwen") && has("OpenCode") && has("2 / 2"));
+    capture("opencode.ppm");
+    press(70, 210);
+    assert(has("GPT"));
+    press(70, 280);
+    press(140, 184);
+    assert(has("Qwen"));
+    press(70, 280);
+    press(140, 118);
+    assert(has("GPT"));
     press(390, 280);
     assert(has("Калибровка"));
     capture("settings.ppm");
@@ -160,9 +172,10 @@ int main() {
     press(390, 280);
     press(80, 152);
     assert(takeAction() == UiAction::Setup);
-    serviceDisplay(false, "test-token", "Offline");
+    serviceDisplay(false, "0123456789abcdef", "Offline");
     updateDisplay(view);
-    assert(has("test-token"));
+    assert(has("0123456789abcdef"));
+    capture("wifi.ppm");
     press(200, 280);
     assert(takeAction() == UiAction::StopSetup);
     serviceDisplay(false, "", "Offline");
@@ -188,4 +201,14 @@ int main() {
     view.waiting = false;
     updateDisplay(view);
     assert(has("Live") && has("Polza"));
+    press(240, 280);
+    assert(has("Нет активных"));
+    press(390, 280);
+    serviceDisplay(true, "", "Offline");
+    updateDisplay(view);
+    press(80, 152);
+    assert(has("2,4") && takeAction() == UiAction::None);
+    serviceDisplay(true, "", "IP test");
+    updateDisplay(view);
+    assert(has("Подключено"));
 }
