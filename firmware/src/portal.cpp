@@ -1,6 +1,7 @@
 #include "portal.h"
 #include "network.h"
 #include <cstdio>
+#include <string>
 #include <cstring>
 #include <cstdlib>
 #include <cctype>
@@ -21,27 +22,101 @@ constexpr char page[] = R"html(<!doctype html><html lang="ru"><meta charset="utf
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TOKN</title>
 <style>body{max-width:29rem;margin:2rem auto;padding:0 1rem;background:#091116;color:#eef;font:17px/1.5 system-ui}
-button,input{font:inherit;padding:.6rem}button{background:#63f5ac;color:#091116;border:0;margin:.3rem 0}
-input:not([type=checkbox]){width:90%%;display:block;margin-bottom:1rem}</style>
+button,input,select{font:inherit;padding:.6rem}button{background:#63f5ac;color:#091116;border:0;margin:.3rem 0}
+a{color:#63f5ac}select,input:not([type=checkbox]){box-sizing:border-box;width:100%%;display:block;margin-bottom:1rem}</style>
 <h1>TOKN / Настройка</h1>
 <p>Сохраните оба ключа. Для каждого ПК поместите его файл в ~/.config/tokn/pairing.key с правами 0600. Не отправляйте ключи другим людям.</p>
 <form method="post"><input type="hidden" name="token" value="%s">
 <button formaction="/desktop">Ключ desktop</button>
 <button formaction="/laptop">Ключ laptop</button></form>
 <h2>Wi-Fi 2,4 ГГц</h2>
+<form method="post" action="/scan"><input type="hidden" name="token" value="%s">
+<button>Обновить список</button></form>
 <form action="/save" method="post" autocomplete="off">
 <input type="hidden" name="token" value="%s">
-<label>Имя сети<input required name="ssid" maxlength="32"></label>
+%s
 <label>Пароль<input required type="password" name="pass" minlength="8" maxlength="63"></label>
 <label><input required name="confirm" type="checkbox" value="yes"> Оба ключа сохранены</label>
 <p><button>Сохранить и перезапустить</button></p></form></html>)html";
+
+constexpr char waiting[] = R"html(<!doctype html><html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="2;url=/"><title>TOKN</title>
+<p>Ищем сети Wi-Fi 2,4 ГГц…</p><a href="/manual">Ввести имя вручную</a></html>)html";
+
+constexpr size_t maxNetworks = 20;
+struct Network {
+    char name[33];
+    int rssi;
+};
+Network networks[maxNetworks];
+size_t count;
+bool scanning;
+
+// Keep the strongest observation of each SSID, in descending signal order.
+void remember(const char *name, int rssi) {
+    if (!*name || strlen(name) > 32 || strpbrk(name, "\r\n"))
+        return;
+    size_t i = 0;
+    while (i < count && strcmp(networks[i].name, name))
+        ++i;
+    if (i < count && networks[i].rssi >= rssi)
+        return;
+    if (i == maxNetworks) {
+        if (networks[i - 1].rssi >= rssi)
+            return;
+        --i;
+    } else if (i == count)
+        ++count;
+    while (i && networks[i - 1].rssi < rssi) {
+        networks[i] = networks[i - 1];
+        --i;
+    }
+    strcpy(networks[i].name, name);
+    networks[i].rssi = rssi;
+}
+
+std::string networkField(bool manual) {
+    if (manual || !count) {
+        std::string html = manual ? "<a href='/'>К списку сетей</a>"
+                                  : "<p>Не нашли доступных сетей с паролем.</p>";
+        return html + "<label>Имя сети<input required name=ssid maxlength=32 "
+                      "autocapitalize=none spellcheck=false></label>";
+    }
+    std::string html = "<label>Сеть<select required name=ssid>"
+                       "<option value='' selected disabled>Выберите сеть</option>";
+    for (size_t i = 0; i < count; ++i) {
+        std::string escaped;
+        for (const char *c = networks[i].name; *c; ++c) {
+            switch (*c) {
+            case '&': escaped += "&amp;"; break;
+            case '<': escaped += "&lt;"; break;
+            case '>': escaped += "&gt;"; break;
+            case '"': escaped += "&quot;"; break;
+            default: escaped += *c;
+            }
+        }
+        // Submit the exact name even if a later scan reorders the list.
+        html += "<option value=\"" + escaped + "\">" + escaped + "</option>";
+    }
+    return html + "</select></label><p><a href='/manual'>Ввести имя вручную</a></p>";
+}
+
+void beginScan() {
+    if (scanning)
+        return;
+    count = 0;
+#ifdef ARDUINO
+    scanning = WiFi.scanNetworks(true, false, false, 200) == WIFI_SCAN_RUNNING;
+#endif
+}
 
 int server = -1, peer = -1;
 uint32_t started, opened, savedAt;
 bool saved;
 char password[17], token[33];
 Config pending{};
-char request[2560], response[3072];
+char request[2560], response[12288];
 size_t received, queued, sent;
 
 #ifdef ARDUINO
@@ -62,7 +137,7 @@ void drop() {
     mbedtls_platform_zeroize(response, sizeof response);
 }
 
-void reply(const char *status, const char *text, int key = -1) {
+void reply(const char *status, const char *text, int key = -1, bool manual = false) {
     int n = snprintf(response, sizeof response,
                      "HTTP/1.1 %s\r\nConnection: close\r\nCache-Control: no-store\r\n"
                      "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; "
@@ -81,7 +156,8 @@ void reply(const char *status, const char *text, int key = -1) {
     n += snprintf(response + n, sizeof response - n,
                   "Content-Type: text/html; charset=utf-8\r\n\r\n");
     int size = text ? snprintf(response + n, sizeof response - n, "%s", text)
-                    : snprintf(response + n, sizeof response - n, page, token, token);
+                    : snprintf(response + n, sizeof response - n, page, token, token, token,
+                               networkField(manual).c_str());
     if (size < 0 || size >= int(sizeof response) - n)
         return drop();
     queued = n + size;
@@ -144,7 +220,9 @@ void handle() {
     if (!host)
         return drop();
     if (!strncmp(request, "GET / HTTP/1.1\r\n", 16))
-        return reply("200 OK", nullptr);
+        return reply("200 OK", scanning ? waiting : nullptr);
+    if (!strncmp(request, "GET /manual HTTP/1.1\r\n", 22))
+        return reply("200 OK", nullptr, -1, true);
     if (!form || length < 38 || length > 512 || head + length >= sizeof request)
         return drop();
     if (received < head + length)
@@ -157,6 +235,10 @@ void handle() {
         return reply("200 OK", nullptr, 0);
     if (!strcmp(request, "POST /laptop HTTP/1.1"))
         return reply("200 OK", nullptr, 1);
+    if (!strcmp(request, "POST /scan HTTP/1.1")) {
+        beginScan();
+        return reply("200 OK", waiting);
+    }
     if (strcmp(request, "POST /save HTTP/1.1"))
         return drop();
     char *ssid = body + 38;
@@ -187,7 +269,11 @@ void stopPortal() {
     if (server >= 0)
         close(server);
     server = -1;
-    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_OFF);
+    WiFi.scanDelete();
+    scanning = false;
+    count = 0;
+    memset(networks, 0, sizeof networks);
     mbedtls_platform_zeroize(&pending, sizeof pending);
     mbedtls_platform_zeroize(password, sizeof password);
     mbedtls_platform_zeroize(token, sizeof token);
@@ -197,7 +283,7 @@ bool startPortal() {
     if (server >= 0)
         return true;
     WiFi.persistent(false);
-    if (!WiFi.mode(WIFI_AP))
+    if (!WiFi.mode(WIFI_AP_STA))
         return false;
     randomHex(password, 16);
     randomHex(token, 32);
@@ -216,6 +302,7 @@ bool startPortal() {
     }
     saved = false;
     started = millis();
+    beginScan();
     return true;
 }
 
@@ -229,6 +316,16 @@ void pollPortal() {
     }
     if (!saved && now - started >= 600000)
         return stopPortal();
+    if (scanning) {
+        int found = WiFi.scanComplete();
+        if (found != WIFI_SCAN_RUNNING) {
+            for (int i = 0; i < found && i < 256; ++i)
+                if (WiFi.encryptionType(i) != WIFI_AUTH_OPEN)
+                    remember(WiFi.SSID(i).c_str(), WiFi.RSSI(i));
+            WiFi.scanDelete();
+            scanning = false;
+        }
+    }
     if (peer < 0) {
         if (saved)
             return;

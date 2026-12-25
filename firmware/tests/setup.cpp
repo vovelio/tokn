@@ -34,6 +34,31 @@ int main() {
     assert(submit("/", "").find(token) != string::npos);
     assert(submit("/", "", "wrong.invalid").empty());
     string auth = string("token=") + token;
+    assert(submit("/", "").find("Имя сети") != string::npos);
+    scanning = true;
+    assert(submit("/", "").find("Ищем сети") != string::npos);
+    assert(submit("/manual", "").find("Имя сети") != string::npos);
+    scanning = false;
+    remember("", -10);
+    remember("bad\nname", -10);
+    remember("Дом", -80);
+    remember("A<&\">", -50);
+    remember("Дом", -40);
+    remember("Дом", -90);
+    assert(count == 2 && networks[0].rssi == -40);
+    string list = submit("/", "");
+    assert(list.find("<select required name=ssid>") != string::npos);
+    assert(list.find("Дом") < list.find("A&lt;&amp;&quot;&gt;"));
+    assert(list.find("A<&") == string::npos);
+    assert(submit("/manual", "").find("<select") == string::npos);
+    assert(submit("/scan", string(38, 'x')).find("403") != string::npos && count == 2);
+    assert(submit("/scan", auth).find("Ищем сети") != string::npos && count == 0);
+    for (size_t i = 0; i < maxNetworks + 1; ++i) {
+        string ssid = string(31, '"') + char('A' + i);
+        remember(ssid.c_str(), -90 + int(i));
+    }
+    assert(count == maxNetworks && networks[count - 1].rssi == -89);
+    assert(submit("/", "").find("</html>") != string::npos);
     for (int i = 0; i < 2; ++i) {
         string reply = submit(i ? "/laptop" : "/desktop", auth);
         assert(reply.substr(reply.find("\r\n\r\n") + 4) ==
