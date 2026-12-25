@@ -52,6 +52,8 @@ struct Network {
 Network networks[maxNetworks];
 size_t count;
 bool scanning;
+bool refreshPending;
+uint32_t refreshAt;
 
 // Keep the strongest observation of each SSID, in descending signal order.
 void remember(const char *name, int rssi) {
@@ -142,7 +144,7 @@ void reply(const char *status, const char *text, int key = -1, bool manual = fal
                      "HTTP/1.1 %s\r\nConnection: close\r\nCache-Control: no-store\r\n"
                      "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; "
                      "frame-ancestors 'none'; form-action 'self'\r\n"
-                     "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n",
+                     "X-Content-Type-Options: nosniff\r\nReferrer-Policy: same-origin\r\n",
                      status);
     if (key >= 0) {
         n += snprintf(response + n, sizeof response - n,
@@ -202,7 +204,7 @@ void handle() {
             host = true;
         } else if (!strncasecmp(line, "Origin:", 7)) {
             if (strcasecmp(line, "Origin: http://192.168.4.1"))
-                return drop();
+                return reply("403 Forbidden", "Откройте http://192.168.4.1/ в Safari заново.");
         } else if (!strncasecmp(line, "Content-Length:", 15)) {
             const char *s = line + 15;
             while (*s == ' ')
@@ -220,7 +222,7 @@ void handle() {
     if (!host)
         return drop();
     if (!strncmp(request, "GET / HTTP/1.1\r\n", 16))
-        return reply("200 OK", scanning ? waiting : nullptr);
+        return reply("200 OK", (scanning || refreshPending) ? waiting : nullptr);
     if (!strncmp(request, "GET /manual HTTP/1.1\r\n", 22))
         return reply("200 OK", nullptr, -1, true);
     if (!form || length < 38 || length > 512 || head + length >= sizeof request)
@@ -236,7 +238,11 @@ void handle() {
     if (!strcmp(request, "POST /laptop HTTP/1.1"))
         return reply("200 OK", nullptr, 1);
     if (!strcmp(request, "POST /scan HTTP/1.1")) {
-        beginScan();
+        // Let the phone receive the response before the radio changes channels.
+        if (!scanning && !refreshPending) {
+            refreshPending = true;
+            refreshAt = millis() + 500;
+        }
         return reply("200 OK", waiting);
     }
     if (strcmp(request, "POST /save HTTP/1.1"))
@@ -271,6 +277,7 @@ void stopPortal() {
     server = -1;
     WiFi.mode(WIFI_OFF);
     WiFi.scanDelete();
+    refreshPending = false;
     scanning = false;
     count = 0;
     memset(networks, 0, sizeof networks);
@@ -326,6 +333,10 @@ void pollPortal() {
     }
     if (!saved && now - started >= 600000)
         return stopPortal();
+    if (refreshPending && peer < 0 && !saved && int32_t(now - refreshAt) >= 0) {
+        refreshPending = false;
+        beginScan();
+    }
     if (scanning) {
         int found = WiFi.scanComplete();
         if (found != WIFI_SCAN_RUNNING) {
@@ -342,7 +353,7 @@ void pollPortal() {
         peer = accept(server, nullptr, nullptr);
         if (peer < 0)
             return;
-        if (fcntl(peer, F_SETFL, O_NONBLOCK))
+        if (fcntl(peer, F_SETFL, O_NONBLOCK) < 0)
             return drop();
         opened = now;
     }

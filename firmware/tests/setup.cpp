@@ -21,9 +21,11 @@ int main() {
     for (int i = 0; i < 64; i++)
         pending.keys[i / 32].bytes[i % 32] = i;
     strcpy(token, "0123456789abcdef0123456789abcdef");
-    auto submit = [](string route, string body, string host = "192.168.4.1") {
+    auto submit = [](string route, string body, string host = "192.168.4.1",
+                     string origin = "http://192.168.4.1") {
         drop();
         string wire = (body.empty() ? "GET " : "POST ") + route + " HTTP/1.1\r\nHost: " + host +
+                      (body.empty() ? "" : "\r\nOrigin: " + origin) +
                       "\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: " +
                       std::to_string(body.size()) + "\r\n\r\n" + body;
         memcpy(request, wire.data(), wire.size());
@@ -52,7 +54,14 @@ int main() {
     assert(list.find("A<&") == string::npos);
     assert(submit("/manual", "").find("<select") == string::npos);
     assert(submit("/scan", string(38, 'x')).find("403") != string::npos && count == 2);
-    assert(submit("/scan", auth).find("Ищем сети") != string::npos && count == 0);
+    assert(list.find("Referrer-Policy: same-origin") != string::npos);
+    assert(submit("/scan", auth, "192.168.4.1", "null").find("403") != string::npos);
+    assert(!refreshPending);
+    assert(submit("/scan", auth).find("Ищем сети") != string::npos && refreshPending);
+    assert(submit("/", "").find("Ищем сети") != string::npos);
+    refreshPending = false;
+    beginScan();
+    assert(count == 0);
     for (size_t i = 0; i < maxNetworks + 1; ++i) {
         string ssid = string(31, '"') + char('A' + i);
         remember(ssid.c_str(), -90 + int(i));
