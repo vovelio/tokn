@@ -88,7 +88,7 @@ void startNetwork() {
                 snprintf(boot + 2 * i, 3, "%02x", bytes[i]);
             WiFi.begin(config.ssid, config.password);
             retryWifi = esp_timer_get_time() / 1000 + 15000;
-            configTime(0, 0, "pool.ntp.org");
+            configTime(0, 0, "pool.ntp.org", "time.google.com", "time.cloudflare.com");
         }
     }
     static Receiver state(config, boot);
