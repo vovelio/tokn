@@ -143,6 +143,7 @@ void Receiver::view(View &v, uint64_t ms, uint64_t utc) const {
     memset(&v, 0, sizeof v);
     v.nowMs = ms;
     v.utc = utc;
+    v.clockUtc = utc;
     v.waiting = true;
     for (int i = 0; i < 2; ++i) {
         const auto &s = slots_[i];

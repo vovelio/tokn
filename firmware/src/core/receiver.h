@@ -66,6 +66,7 @@ struct View {
     bool demo, waiting;
     uint64_t nowMs;
     uint64_t utc; // 0 until synchronized
+    uint64_t clockUtc; // Real time, including in demo mode.
     Status sources[2];
     Rows<Session, 12> sessions;
     Rows<Quota, 16> quotas;

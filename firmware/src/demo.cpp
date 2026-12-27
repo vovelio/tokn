@@ -1,6 +1,7 @@
 #include "display.h"
 #include "core/receiver.h"
 #include <cstdio>
+#include <time.h>
 #include <initializer_list>
 #include <cstring>
 #ifdef ARDUINO
@@ -12,7 +13,7 @@ LV_FONT_DECLARE(golos19)
 LV_FONT_DECLARE(golos24)
 LV_FONT_DECLARE(golos36)
 namespace {
-enum Page { Overview, Activity, Settings, Visibility, Confirm, Setup, Network, Styles };
+enum Page { Overview, Activity, Settings, Visibility, Confirm, Setup, Network, Styles, Clock, AutoClock };
 enum Style { Classic, Light, Bars, Dots, Rings, Terminal, StyleCount };
 Style style = Classic;
 enum Flag : unsigned {
@@ -98,7 +99,7 @@ void syncCards(const tokn::View &v) {
         for (const auto &session : v.sessions) {
             if (strcmp(session.tool, tool == Codex ? "codex" : "opencode"))
                 continue;
-            if (approval < 0 && !strcmp(session.state, "permission"))
+            if (!v.demo && approval < 0 && !strcmp(session.state, "permission"))
                 approval = int(count);
             auto &c = cards[count++];
             c.tool = tool;
@@ -140,6 +141,14 @@ void input(lv_event_t *e) {
             action = UiAction::Reset;
         else
             go(Settings);
+        return;
+    }
+    if (page == Clock || page == AutoClock) {
+        go(Overview);
+        return;
+    }
+    if (page <= Activity && p.y < 54 && (hold || (p.x >= 362 && approval < 0))) {
+        go(Clock);
         return;
     }
     if (hold)
@@ -300,11 +309,13 @@ void header(const tokn::View &v) {
         text(263, 12, 201, tr("!  Нужен ответ", "!  Approval"), 0x141414, &golos19,
              LV_TEXT_ALIGN_CENTER);
     } else {
-        text(265, 13, 198,
+        text(256, 13, 100,
              v.demo      ? tr("Демо", "Demo")
              : v.waiting ? tr("Нет связи", "Offline")
                          : "Live",
              v.demo ? gold : mint, &golos19, LV_TEXT_ALIGN_RIGHT);
+        block(366, 4, 102, 42, tile, 8);
+        text(366, 13, 102, tr("Часы", "Clock"), mint, &golos19, LV_TEXT_ALIGN_CENTER);
     }
     block(16, 50, 448, 1, tile);
 }
@@ -464,15 +475,71 @@ void showDuration(lv_obj_t *label, uint64_t seconds) {
     lastSeconds = seconds;
 }
 
+// Fixed Moscow civil time. Keep transport and quota timestamps in UTC.
+bool moscow(uint64_t utc, tm &local) {
+    if (!utc)
+        return false;
+    time_t seconds = time_t(utc + 3 * 3600);
+    return gmtime_r(&seconds, &local) != nullptr;
+}
+
+void digit(int x, unsigned value) {
+    // Seven rounded strokes, starting at the top and moving clockwise.
+    static const unsigned masks[] = {63, 6, 91, 79, 102, 109, 125, 7, 127, 111};
+    static const int strokes[][4] = {
+        {11, 0, 60, 13}, {69, 11, 13, 51}, {69, 71, 13, 51}, {11, 120, 60, 13},
+        {0, 71, 13, 51}, {0, 11, 13, 51}, {11, 60, 60, 13}};
+    for (unsigned i = 0; i < 7; ++i) {
+        const auto &s = strokes[i];
+        if (masks[value] & (1u << i))
+            block(x + s[0], 76 + s[1], s[2], s[3], paper, 6);
+    }
+}
+
+void deskClock(const tokn::View &v) {
+    static const char *days[] = {"Воскресенье", "Понедельник", "Вторник", "Среда",
+                                  "Четверг", "Пятница", "Суббота"};
+    static const char *months[] = {"января", "февраля", "марта", "апреля", "мая", "июня",
+                                    "июля", "августа", "сентября", "октября", "ноября", "декабря"};
+    static const char *daysEn[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
+                                   "Friday", "Saturday"};
+    static const char *monthsEn[] = {"January", "February", "March", "April", "May", "June",
+                                     "July", "August", "September", "October", "November", "December"};
+    text(0, 22, 480, tr("МОСКВА", "MOSCOW"), mint, &golos19, LV_TEXT_ALIGN_CENTER);
+    tm t{};
+    if (moscow(v.clockUtc, t)) {
+        digit(36, t.tm_hour / 10);
+        digit(134, t.tm_hour % 10);
+        digit(264, t.tm_min / 10);
+        digit(362, t.tm_min % 10);
+        block(232, 110, 16, 16, mint, 8);
+        block(232, 159, 16, 16, mint, 8);
+        char date[96];
+        snprintf(date, sizeof date, "%s, %d %s", tr(days[t.tm_wday], daysEn[t.tm_wday]),
+                 t.tm_mday, tr(months[t.tm_mon], monthsEn[t.tm_mon]));
+        text(0, 232, 480, date, paper, &golos24, LV_TEXT_ALIGN_CENTER);
+    } else {
+        text(0, 116, 480, tr("Синхронизация часов", "Syncing clock"), paper, &golos24,
+             LV_TEXT_ALIGN_CENTER);
+        text(0, 162, 480, tr("Нужен Wi-Fi с интернетом", "Connect Wi-Fi to the internet"),
+             muted, &golos19, LV_TEXT_ALIGN_CENTER);
+    }
+    text(0, 281, 480, tr("Коснитесь для возврата", "Tap to return"), muted, &golos19,
+         LV_TEXT_ALIGN_CENTER);
+}
+
 void dashboard(const tokn::View &v) {
     header(v);
     if (v.waiting) {
         text(16, 86, 448, tr("Ждём данные", "Waiting for data"), paper, &golos24);
         text(16, 126, 448, connection(), muted);
         char clock[32];
-        snprintf(clock, sizeof clock, "%02u:%02u UTC", unsigned(v.utc / 3600 % 24),
-                 unsigned(v.utc / 60 % 60));
-        text(16, 159, 448, v.utc ? clock : tr("Синхронизация часов", "Syncing clock"), mint);
+        tm t{};
+        if (moscow(v.clockUtc, t))
+            snprintf(clock, sizeof clock, "%02d:%02d %s", t.tm_hour, t.tm_min, tr("МСК", "MSK"));
+        else
+            snprintf(clock, sizeof clock, "%s", tr("Синхронизация часов", "Syncing clock"));
+        text(16, 159, 448, clock, mint);
         for (int i = 0; i < 2; ++i) {
             if (!on(i ? Laptop : PC) || !v.sources[i].seq)
                 continue;
@@ -604,6 +671,10 @@ void build(const tokn::View &v) {
     durationLabel = nullptr;
     lv_obj_clean(lv_scr_act());
     applyPalette();
+    if (page == Clock || page == AutoClock) {
+        deskClock(v);
+        return;
+    }
     if (page == Styles) {
         title(tr("Оформление", "Appearance"));
         const char *names[] = {tr("Основной", "Default"),     tr("A   Светлый", "A   Light"),
@@ -744,6 +815,15 @@ void updateDisplay(const tokn::View &v) {
         lv_obj_add_event_cb(root, input, LV_EVENT_LONG_PRESSED, nullptr);
         go(Overview);
     }
+    static bool dismissed = false;
+    if (!v.waiting)
+        dismissed = false;
+    if (page == AutoClock && !v.waiting)
+        go(Overview);
+    if (v.waiting && page <= Activity && !dismissed && !unavailable) {
+        dismissed = true;
+        go(AutoClock);
+    }
     if (page == Confirm && lv_tick_elaps(changed) > 10000)
         go(Settings);
     if (on(Auto) && page <= Activity && !v.waiting && lv_tick_elaps(changed) >= 12000) {
@@ -756,6 +836,8 @@ void updateDisplay(const tokn::View &v) {
             go(Overview);
     }
     static tokn::View last{};
+    if ((page == Clock || page == AutoClock) && last.clockUtc / 60 != v.clockUtc / 60)
+        dirty = true;
 
     if (page <= Activity &&
         (last.demo != v.demo || last.waiting != v.waiting ||
