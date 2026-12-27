@@ -82,6 +82,7 @@ int main() {
     tokn::Receiver receiver(config, "");
     tokn::View view;
     receiver.view(view, 0, 0);
+    initUI();
     updateDisplay(view);
     auto has = [](const char *s) {
         auto *root = lv_scr_act();
@@ -124,6 +125,11 @@ int main() {
         updateDisplay(view);
         bus.commands.clear();
     };
+    assert(has("Женя, с наступающим!"));
+    capture("welcome.ppm");
+    lv_tick_inc(4501);
+    updateDisplay(view);
+    assert(!has("Женя"));
     touchAvailable(false);
     updateDisplay(view);
     assert(has("Коснитесь"));
@@ -293,4 +299,78 @@ int main() {
     assert(has("0123456789abcdef"));
     press(200, 280);
     assert(takeAction() == UiAction::StopSetup);
+
+    serviceDisplay(true, "", "IP test");
+    updateDisplay(view);
+    press(85, 24);
+    assert(has("Приветствие") && has("Пауза  5 мин"));
+    capture("desk.ppm");
+    press(320, 220);
+    assert(has("PSRAM") && has("RC2"));
+    capture("about.ppm");
+    press(220, 280);
+    for (int i = 0; i < 4; ++i)
+        press(90, 85);
+    assert(has("Пауза  1 мин"));
+    view.clockUtc = 1798397130;
+    for (int i = 1; i <= 2; ++i) {
+        press(325, 80);
+        press(90, 220);
+        capture(i == 1 ? "thin.ppm" : "analog.ppm");
+        press(230, 160);
+        press(395, 280);
+        press(100, 24);
+    }
+    press(220, 280);
+    press(60, 280);
+    lv_tick_inc(60001);
+    updateDisplay(view);
+    assert(has("МОСКВА"));
+    auto &task = view.sessions.append();
+    strcpy(task.id, "test");
+    strcpy(task.tool, "codex");
+    strcpy(task.state, "running");
+    task.source = tokn::Desktop;
+    task.timed = true;
+    updateDisplay(view);
+    assert(!has("МОСКВА") && has("В работе"));
+    lv_tick_inc(61000);
+    updateDisplay(view);
+    assert(!has("МОСКВА"));
+    strcpy(task.state, "idle");
+    task.endMs = 91000;
+    updateDisplay(view);
+    assert(has("Работа завершена"));
+    capture("done.ppm");
+    auto &other = view.sessions.append();
+    strcpy(other.tool, "opencode");
+    strcpy(other.id, "pending");
+    strcpy(other.state, "permission");
+    other.source = tokn::Laptop;
+    updateDisplay(view);
+    assert(has("Нужен ответ") && has("Работа завершена"));
+    press(390, 22);
+    assert(has("Ждёт доступа"));
+    view.sessions.count = 1;
+    updateDisplay(view);
+    lv_tick_inc(15001);
+    updateDisplay(view);
+    assert(!has("Работа завершена"));
+    updateDisplay(view);
+    assert(!has("Работа завершена"));
+    press(411, 24);
+    strcpy(task.state, "running");
+    task.endMs = 0;
+    updateDisplay(view);
+    assert(has("МОСКВА"));
+    strcpy(task.state, "error");
+    task.endMs = 99000;
+    updateDisplay(view);
+    assert(has("Ошибка"));
+    press(180, 20);
+    assert(!has("Ошибка") && has("МОСКВА"));
+    press(220, 140);
+    view.sessions.count = 0;
+    updateDisplay(view);
+    assert(!has("Работа завершена"));
 }

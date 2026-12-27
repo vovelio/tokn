@@ -6,6 +6,7 @@
 #include <cstring>
 #ifdef ARDUINO
 #include <Preferences.h>
+#include <WiFi.h>
 #endif
 
 LV_FONT_DECLARE(plex18)
@@ -13,7 +14,7 @@ LV_FONT_DECLARE(golos19)
 LV_FONT_DECLARE(golos24)
 LV_FONT_DECLARE(golos36)
 namespace {
-enum Page { Overview, Activity, Settings, Visibility, Confirm, Setup, Network, Styles, Clock, AutoClock };
+enum Page { Overview, Activity, Settings, Visibility, Confirm, Setup, Network, Styles, Clock, AutoClock, Desk, About, Welcome };
 enum Style { Classic, Light, Bars, Dots, Rings, Terminal, StyleCount };
 Style style = Classic;
 enum Flag : unsigned {
@@ -62,6 +63,8 @@ void go(Page next) {
     changed = lv_tick_get();
     dirty = true;
 }
+#include "desk_options.inc"
+
 void toggle(Flag bit) {
     flags ^= bit;
     dirty = true;
@@ -97,7 +100,7 @@ void syncCards(const tokn::View &v) {
             continue;
         unsigned start = count;
         for (const auto &session : v.sessions) {
-            if (strcmp(session.tool, tool == Codex ? "codex" : "opencode"))
+            if (!visibleSession(session) || strcmp(session.tool, tool == Codex ? "codex" : "opencode"))
                 continue;
             if (!v.demo && approval < 0 && !strcmp(session.state, "permission"))
                 approval = int(count);
@@ -126,6 +129,57 @@ void input(lv_event_t *e) {
     bool hold = lv_event_get_code(e) == LV_EVENT_LONG_PRESSED;
     lv_point_t p{};
     lv_indev_get_point(lv_indev_get_act(), &p);
+    lastUse = lv_tick_get();
+    if (page == Welcome) {
+        go(Overview);
+        return;
+    }
+    if (notice && (page <= Activity || page == Clock || page == AutoClock) && p.y < 54 &&
+        !(page <= Activity && approval >= 0 && p.x >= 260)) {
+        notice = false;
+        dirty = true;
+        return;
+    }
+    if (page == About) {
+        if (p.y >= 252)
+            go(Desk);
+        return;
+    }
+    if (page == Desk) {
+        if (hold || p.y < 54)
+            return;
+        if (p.y >= 252) {
+            go(Settings);
+            return;
+        }
+        switch (((p.y - 54) / 66) * 2 + p.x / 240) {
+        case 0:
+            delayIndex = (delayIndex + 1) % 5;
+            saveOption("idle", delayIndex);
+            break;
+        case 1:
+            face = (face + 1) % 3;
+            saveOption("face", face);
+            break;
+        case 2:
+            alerts = !alerts;
+            notice = false;
+            saveOption("alerts", alerts);
+            break;
+        case 3:
+            greet = !greet;
+            saveOption("greet", greet);
+            break;
+        case 4:
+            go(Clock);
+            break;
+        case 5:
+            go(About);
+            break;
+        }
+        dirty = true;
+        return;
+    }
     if (page == Network) {
         if (!hold && p.y >= 252) {
             action = UiAction::CancelDownload;
@@ -158,8 +212,8 @@ void input(lv_event_t *e) {
         go(Activity);
         return;
     }
-    if (page == Settings && p.y < 54 && p.x >= 240) {
-        go(Styles);
+    if (page == Settings && p.y < 54) {
+        go(p.x >= 240 ? Styles : Desk);
         return;
     }
     if (page == Styles) {
@@ -403,6 +457,10 @@ void quota(const tokn::View &v, int x, bool week) {
         else
             snprintf(timer, sizeof timer, tr("Сброс %uч %02uм", "Reset %uh %02um"), m / 60, m % 60);
     }
+    const bool warn = q && !q->stale && value <= 20;
+    const unsigned ink = value <= 5 ? (style == Light ? 0x990020 : 0xff627a)
+                       : value <= 10 ? (style == Light ? 0xb03800 : 0xff944d)
+                                     : (style == Light ? 0x925300 : 0xffd166);
     int y = week ? 118 : 54;
     if (style == Bars || style == Dots || style == Rings) {
         if (style == Rings) {
@@ -410,14 +468,14 @@ void quota(const tokn::View &v, int x, bool week) {
             if (week)
                 text(49, 102, 84, "Codex", paper, &golos19, LV_TEXT_ALIGN_CENTER);
             text(179, y, 159, label, week ? mint : gold);
-            text(329, y, 135, val, paper, &golos24, LV_TEXT_ALIGN_RIGHT);
+            text(329, y, 135, val, warn ? ink : paper, &golos24, LV_TEXT_ALIGN_RIGHT);
             text(179, y + 28, 285, timer, muted);
         } else if (style == Dots) {
             if (q) {
                 meter(16, y + 5, value, week);
-                text(122, y + 15, 55, q->stale ? "%*" : "%", paper, &golos24);
+                text(122, y + 15, 55, q->stale ? "%*" : "%", warn ? ink : paper, &golos24);
             } else
-                text(60, y + 5, 84, val, paper, &golos36);
+                text(60, y + 5, 84, val, warn ? ink : paper, &golos36);
             text(181, y, 282,
                  week ? tr("Codex / Неделя", "Codex / Week")
                       : tr("Codex / 5 часов", "Codex / 5 hours"),
@@ -428,7 +486,7 @@ void quota(const tokn::View &v, int x, bool week) {
                  week ? tr("Codex / Неделя", "Codex / Week")
                       : tr("Codex / 5 часов", "Codex / 5 hours"));
             text(231, y, 233, timer, muted, &golos19, LV_TEXT_ALIGN_RIGHT);
-            text(16, y + 23, 128, val, week ? blue : gold, &golos24);
+            text(16, y + 23, 128, val, warn ? ink : week ? blue : gold, &golos24);
             meter(164, y + 31, value, week);
         }
         return;
@@ -436,15 +494,15 @@ void quota(const tokn::View &v, int x, bool week) {
     if (style == Terminal) {
         int row = week ? 142 : 108;
         text(16, row, 122, week ? tr("  Неделя", "  Week") : tr("  5 часов", "  5 hours"), muted);
-        text(142, row, 92, val, gold);
+        text(142, row, 92, val, warn ? ink : gold);
         text(236, row, 228, timer, blue, &golos19, LV_TEXT_ALIGN_RIGHT);
         return;
     }
-    text(x, 79, 128, val, paper, &golos36);
+    text(x, 79, 128, val, warn ? ink : paper, &golos36);
     text(x + 121, 92, 93, label, muted, &golos19, LV_TEXT_ALIGN_RIGHT);
     block(x, 125, 214, 6, tile, 3);
     if (q && value)
-        block(x, 125, (value * 214 + 50) / 100, 6, week ? blue : mint, 3);
+        block(x, 125, (value * 214 + 50) / 100, 6, warn ? ink : week ? blue : mint, 3);
     text(x, 137, 214, timer, muted);
 }
 const char *connection() { return !strcmp(info, "Offline") ? tr("Нет сети", "Offline") : info; }
@@ -496,6 +554,8 @@ void digit(int x, unsigned value) {
     }
 }
 
+#include "clock_faces.inc"
+
 void deskClock(const tokn::View &v) {
     static const char *days[] = {"Воскресенье", "Понедельник", "Вторник", "Среда",
                                   "Четверг", "Пятница", "Суббота"};
@@ -508,12 +568,16 @@ void deskClock(const tokn::View &v) {
     text(0, 22, 480, tr("МОСКВА", "MOSCOW"), mint, &golos19, LV_TEXT_ALIGN_CENTER);
     tm t{};
     if (moscow(v.clockUtc, t)) {
-        digit(36, t.tm_hour / 10);
-        digit(134, t.tm_hour % 10);
-        digit(264, t.tm_min / 10);
-        digit(362, t.tm_min % 10);
-        block(232, 110, 16, 16, mint, 8);
-        block(232, 159, 16, 16, mint, 8);
+        if (face)
+            alternateFace(face, t);
+        else {
+            digit(36, t.tm_hour / 10);
+            digit(134, t.tm_hour % 10);
+            digit(264, t.tm_min / 10);
+            digit(362, t.tm_min % 10);
+            block(232, 110, 16, 16, mint, 8);
+            block(232, 159, 16, 16, mint, 8);
+        }
         char date[96];
         snprintf(date, sizeof date, "%s, %d %s", tr(days[t.tm_wday], daysEn[t.tm_wday]),
                  t.tm_mday, tr(months[t.tm_mon], monthsEn[t.tm_mon]));
@@ -562,7 +626,8 @@ void dashboard(const tokn::View &v) {
         text(16, 60, 172, name, card.tool == Codex ? mint : blue, &golos24);
         const tokn::Session *item = nullptr;
         for (const auto &s : v.sessions)
-            if (s.source == card.source && !strcmp(s.id, card.id)) {
+            if (s.source == card.source && !strcmp(s.id, card.id) &&
+                !strcmp(s.tool, card.tool == Codex ? "codex" : "opencode")) {
                 item = &s;
                 break;
             }
@@ -667,12 +732,55 @@ void qr(int x, const char *label, const char *value, const char *fallback) {
     }
     text(x, 226, 240, fallback, mint, &golos19, LV_TEXT_ALIGN_CENTER);
 }
+#include "device_info.inc"
+
+void buildPage(const tokn::View &v);
 void build(const tokn::View &v) {
+    if (page == Welcome) {
+        durationLabel = nullptr;
+        lv_obj_clean(lv_scr_act());
+        applyPalette();
+        text(0, 68, 480, "T O K N", mint, &golos36, LV_TEXT_ALIGN_CENTER);
+        block(205, 132, 70, 4, mint, 2);
+        text(0, 166, 480, "Женя, с наступающим!", paper, &golos24, LV_TEXT_ALIGN_CENTER);
+        return;
+    }
+    buildPage(v);
+    if (notice && (page <= Activity || page == Clock || page == AutoClock)) {
+        const bool compact = page <= Activity && approval >= 0;
+        const int width = compact ? 248 : 468;
+        const char *brief = failed ? tr("Ошибка", "Error") : tr("Работа завершена", "Task ended");
+        block(6, 3, width, 48, failed ? gold : mint, 10);
+        text(8, 14, width - 4, compact ? brief : noticeLine, bg, &golos19, LV_TEXT_ALIGN_CENTER);
+    }
+}
+void buildPage(const tokn::View &v) {
     durationLabel = nullptr;
     lv_obj_clean(lv_scr_act());
     applyPalette();
     if (page == Clock || page == AutoClock) {
         deskClock(v);
+        return;
+    }
+    if (page == About) {
+        deviceInfo(v);
+        return;
+    }
+    if (page == Desk) {
+        title(tr("Часы и оповещения", "Clock and alerts"));
+        char idle[64];
+        if (delays[delayIndex])
+            snprintf(idle, sizeof idle, tr("Пауза  %u мин", "Idle  %u min"), delays[delayIndex]);
+        else
+            snprintf(idle, sizeof idle, "%s", tr("Пауза  Выкл", "Idle  Off"));
+        option(0, idle);
+        option(1, face == 0 ? tr("Цифровые", "Digital") :
+                  face == 1 ? tr("Минимализм", "Minimal") : tr("Стрелки", "Analog"));
+        option(2, tr("Уведомления", "Alerts"), alerts);
+        option(3, tr("Приветствие", "Greeting"), greet);
+        option(4, tr("Открыть часы", "Show clock"));
+        option(5, tr("Об устройстве", "About device"));
+        button(10, 257, 460, tr("Назад", "Back"));
         return;
     }
     if (page == Styles) {
@@ -730,7 +838,8 @@ void build(const tokn::View &v) {
         return;
     }
     if (page == Settings) {
-        title(tr("Настройки", "Settings"));
+        block(10, 4, 220, 48, tile, 6);
+        text(10, 14, 220, tr("Часы и оповещения", "Clock and alerts"), mint, &golos19, LV_TEXT_ALIGN_CENTER);
         block(250, 4, 220, 48, tile, 6);
         text(250, 14, 220, tr("Оформление", "Appearance"), mint, &golos19, LV_TEXT_ALIGN_CENTER);
         option(0, tr("Что показывать", "Show / hide"));
@@ -759,6 +868,10 @@ void initUI() {
 #ifdef ARDUINO
     Preferences store;
     if (store.begin("tokn-ui", true)) {
+        face = store.getUInt("face", 0) % 3;
+        delayIndex = store.getUInt("idle", 1) % 5;
+        alerts = store.getUInt("alerts", 1);
+        greet = store.getUInt("greet", 1);
         flags = store.getUInt("options", defaults);
         unsigned savedStyle = store.getUInt("style", Classic);
         if (savedStyle < StyleCount)
@@ -766,6 +879,7 @@ void initUI() {
         store.end();
     }
 #endif
+    showGreeting = greet;
 }
 void resetUI() {
 #ifdef ARDUINO
@@ -777,6 +891,10 @@ void resetUI() {
 #endif
     style = Classic;
     flags = defaults;
+    face = 0;
+    delayIndex = 1;
+    alerts = greet = true;
+    notice = false;
     dirty = true;
 }
 void touchAvailable(bool ready) {
@@ -813,17 +931,16 @@ void updateDisplay(const tokn::View &v) {
         lv_obj_set_style_bg_color(root, lv_color_hex(bg), 0);
         lv_obj_add_event_cb(root, input, LV_EVENT_SHORT_CLICKED, nullptr);
         lv_obj_add_event_cb(root, input, LV_EVENT_LONG_PRESSED, nullptr);
-        go(Overview);
+        lastUse = lv_tick_get();
+        go(showGreeting ? Welcome : Overview);
+        if (showGreeting) {
+            greet = showGreeting = false;
+            saveOption("greet", 0);
+        }
     }
-    static bool dismissed = false;
-    if (!v.waiting)
-        dismissed = false;
-    if (page == AutoClock && !v.waiting)
+    if (page == Welcome && lv_tick_elaps(changed) >= 4500)
         go(Overview);
-    if (v.waiting && page <= Activity && !dismissed && !unavailable) {
-        dismissed = true;
-        go(AutoClock);
-    }
+    updateDesk(v);
     if (page == Confirm && lv_tick_elaps(changed) > 10000)
         go(Settings);
     if (on(Auto) && page <= Activity && !v.waiting && lv_tick_elaps(changed) >= 12000) {
@@ -836,6 +953,8 @@ void updateDisplay(const tokn::View &v) {
             go(Overview);
     }
     static tokn::View last{};
+    if (page == About && last.nowMs / 5000 != v.nowMs / 5000)
+        dirty = true;
     if ((page == Clock || page == AutoClock) && last.clockUtc / 60 != v.clockUtc / 60)
         dirty = true;
 
@@ -864,6 +983,19 @@ void updateDisplay(const tokn::View &v) {
     if (dirty) {
         last = v;
         syncCards(v);
+        if (focusActive) {
+            focusActive = false;
+            for (const auto &s : v.sessions) {
+                if (!visibleSession(s) || !s.active())
+                    continue;
+                for (unsigned i = 0; i < count; ++i)
+                    if (cards[i].source == s.source && !strcmp(cards[i].id, s.id) &&
+                        cards[i].tool == (!strcmp(s.tool, "codex") ? Codex : OpenCode))
+                        selected = i;
+                if (!strcmp(s.state, "permission"))
+                    break;
+            }
+        }
         build(v);
         dirty = false;
     } else if (durationLabel && v.nowMs >= sessionStartMs) {
