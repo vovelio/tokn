@@ -381,6 +381,7 @@ int main() {
     strcpy(oc.model, "qwen");
     strcpy(oc.state, "running");
     oc.endMs = 0;
+    oc.source = tokn::Laptop;
     oc.hasTokens = true;
     oc.tokens = 14200;
     strcpy(view.sessions.items[1].state, "idle");
@@ -392,5 +393,8 @@ int main() {
     strcpy(oc.state, "idle");
     oc.endMs = 110000;
     updateDisplay(view);
-    assert(has("OpenCode   /") && has("Работа завершена"));
+    assert(has("OpenCode  /") && has("Работа завершена"));
+    capture("oc-done.ppm");
+    auto *banner = lv_obj_get_child(lv_scr_act(), -2);
+    assert(lv_obj_get_x(banner) == 16 && lv_obj_get_width(banner) == 448);
 }

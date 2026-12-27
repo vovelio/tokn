@@ -54,7 +54,7 @@ void updateDesk(const tokn::View &v) {
                 if (finished > 1)
                     snprintf(noticeLine, sizeof noticeLine, "%s  x%u", result, finished);
                 else
-                    snprintf(noticeLine, sizeof noticeLine, "%s   /   %s   /   %s",
+                    snprintf(noticeLine, sizeof noticeLine, "%s  /  %s  /  %s",
                              !strcmp(item->tool, "codex") ? "Codex" : "OpenCode",
                              item->source == tokn::Desktop ? tr("ПК", "PC") : tr("Ноутбук", "Laptop"),
                              result);

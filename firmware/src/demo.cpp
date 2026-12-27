@@ -801,10 +801,13 @@ void build(const tokn::View &v) {
     buildPage(v);
     if (notice && (page <= Activity || page == Clock || page == AutoClock)) {
         const bool compact = page <= Activity && approval >= 0;
-        const int width = compact ? 248 : 468;
+        constexpr int inset = 16;
+        const int width = (compact ? 264 : 480) - 2 * inset;
         const char *brief = failed ? tr("Ошибка", "Error") : tr("Работа завершена", "Task ended");
-        block(6, 3, width, 48, failed ? gold : mint, 10);
-        text(8, 14, width - 4, compact ? brief : noticeLine, bg, &golos19, LV_TEXT_ALIGN_CENTER);
+        block(0, 0, compact ? 260 : 480, 52, bg);
+        block(inset, 3, width, 48, failed ? gold : mint, 10);
+        text(inset + 12, 14, width - 24, compact ? brief : noticeLine, bg, &golos19,
+             LV_TEXT_ALIGN_CENTER);
     }
 }
 void buildPage(const tokn::View &v) {
