@@ -1,5 +1,10 @@
-"""First-time, per-user Linux setup. No external Python dependencies."""
+"""Per-user Linux setup and optional Polza.ai configuration. No external Python dependencies."""
+import argparse
+from decimal import Decimal, ROUND_HALF_UP
+import getpass
 import http.client
+import tempfile
+import warnings
 import ipaddress
 import json
 import os
@@ -100,6 +105,129 @@ def profile(home):
     return data, secret
 
 
+class PolzaError(Exception):
+    pass
+
+
+def check_polza(key):
+    # A fixed HTTPS endpoint. Never forward the credential through redirects.
+    conn = http.client.HTTPSConnection("polza.ai", timeout=8)
+    try:
+        conn.request("GET", "/api/v2/balance", headers={"Authorization": "Bearer " + key})
+        response = conn.getresponse()
+        if response.status in (401, 403):
+            raise PolzaError("Polza.ai отклонила ключ. Проверь ключ и права доступа.")
+        if response.status == 429:
+            raise PolzaError("Лимит запросов Polza.ai. Повтори позже.")
+        if response.status != 200:
+            raise PolzaError("Не удалось проверить баланс Polza.ai. Повтори позже.")
+        raw = response.read(16385)
+        if len(raw) > 16384:
+            raise ValueError()
+        data = json.loads(raw, parse_float=str)
+        value = str(data.get("available")) if isinstance(data, dict) else ""
+        if not re.fullmatch(r"-?[0-9]{1,16}(?:\.[0-9]{1,8})?", value):
+            raise ValueError()
+        return str(Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    except (ValueError, RecursionError):
+        raise PolzaError("Polza.ai не вернула корректный доступный баланс.") from None
+    except (OSError, http.client.HTTPException):
+        raise PolzaError("Нет связи с Polza.ai. Проверь интернет и повтори позже.") from None
+    finally:
+        conn.close()
+
+
+def polza_key():
+    # Refuse getpass's fallback to an echoed prompt on a non-interactive terminal.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            key = getpass.getpass("API-ключ Polza.ai без Bearer (ввод скрыт) > ").strip()
+        except getpass.GetPassWarning:
+            raise PolzaError("Для скрытого ввода открой интерактивный терминал.") from None
+    if not re.fullmatch(r"[!-~]{1,4096}", key):
+        raise PolzaError("Нужен непустой ключ без пробелов и префикса Bearer.")
+    balance = check_polza(key)
+    print(f"Ключ проверен. Доступно {balance} руб.")
+    return key.encode("ascii")
+
+
+def optional_polza():
+    while True:
+        choice = input("Подключить Polza.ai? 1 — да, Enter — позже > ").strip()
+        if choice in ("", "2"):
+            return None
+        if choice == "1":
+            try:
+                return polza_key()
+            except PolzaError as error:
+                print(error)
+                print("Можно продолжить без Polza.ai и подключить её позже.")
+
+
+def replace_private(path, content):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(content)
+            f.close()
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def owned_bytes(path, private=False):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        meta = os.fstat(f.fileno())
+        check(stat.S_ISREG(meta.st_mode) and meta.st_uid == os.getuid()
+              and (not private or not meta.st_mode & 0o077),
+              f"Проверь владельца и права файла {path.name}.")
+        return f.read()
+
+
+def configure_polza(home):
+    directory = home / ".config/tokn"
+    config, key = directory / "config.json", directory / "polza.key"
+    binary = home / ".local/bin/tokn"
+    check(not directory.is_symlink() and config.is_file() and binary.is_file(),
+          "Сначала установи TOKN через python3 release/setup.py.")
+    original = owned_bytes(config)
+    try:
+        data = json.loads(original)
+    except ValueError:
+        raise SystemExit("Проверь config.json. Файл не изменён.") from None
+    check(isinstance(data, dict) and data.get("source") in ("desktop", "laptop"),
+          "Некорректный профиль TOKN.")
+    old = owned_bytes(key, private=True) if os.path.lexists(key) else None
+    if old is not None:
+        check(input("Заменить существующий ключ Polza.ai? 1 — да, Enter — отмена > ").strip() == "1",
+              "Изменения отменены.")
+    secret = polza_key()
+    data["polza"] = True
+    data.setdefault("polza_account", "main")
+    restart = ["systemctl", "--user", "restart", "tokn.service"]
+    check(config.read_bytes() == original and
+          (owned_bytes(key, private=True) if os.path.lexists(key) else None) == old,
+          "Профиль изменился во время настройки. Повтори запуск.")
+    replace_private(key, secret)
+    restarting = False
+    try:
+        replace_private(config, json.dumps(data, ensure_ascii=False, indent=2).encode())
+        subprocess.run([binary, "doctor"], check=True)
+        restarting = True
+        subprocess.run(restart, check=True)
+    except (OSError, subprocess.CalledProcessError, KeyboardInterrupt):
+        if old is None:
+            key.unlink(missing_ok=True)
+        else:
+            replace_private(key, old)
+        replace_private(config, original)
+        if restarting:
+            subprocess.run(restart, check=False)
+        raise
+    print("Polza.ai подключена. Проверка расходов — ~/.local/bin/tokn stats")
+
+
 def setup(home):
     directory = home / ".config/tokn"
     binary = home / ".local/bin/tokn"
@@ -109,6 +237,10 @@ def setup(home):
                  home / ".local/state/tokn/install.sha256"):
         check(not os.path.lexists(path), f"Уже существует {path}. См. agent/INSTALL.md.")
     data, secret = profile(home)
+    polza = optional_polza()
+    if polza:
+        check(not os.path.lexists(directory / "polza.key"), "Уже существует polza.key. Проверь профиль.")
+        data.update(polza=True, polza_account="main")
     bundled = HERE / "tokn-linux-x86_64"
     args = [INSTALL, "install"]
     if platform.machine() == "x86_64" and bundled.is_file():
@@ -119,6 +251,9 @@ def setup(home):
     # Exclusive creation preserves any profile added while Cargo was running.
     with key.open("xb") as f:
         f.write(secret)
+    if polza:
+        with (directory / "polza.key").open("xb") as f:
+            f.write(polza)
     with config.open("x", encoding="utf-8") as f:
         json.dump(data, f)
     subprocess.run([binary, "doctor"], check=True)
@@ -134,10 +269,15 @@ def setup(home):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--polza", action="store_true", help="Подключить Polza.ai или заменить ключ")
+    args = parser.parse_args()
     check(sys.platform == "linux" and os.getuid() != 0, "Запусти в Linux без sudo.")
     os.umask(0o077)
     try:
-        setup(Path.home())
+        (configure_polza if args.polza else setup)(Path.home())
+    except PolzaError as error:
+        sys.exit(str(error))
     except (EOFError, KeyboardInterrupt):
         sys.exit("Установка прервана. Проверь состояние по agent/INSTALL.md.")
     except (OSError, subprocess.CalledProcessError) as error:

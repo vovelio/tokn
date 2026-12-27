@@ -52,7 +52,7 @@ class Setup(unittest.TestCase):
         self.addCleanup(os.umask, os.umask(0o077))
 
     def test_setup_fallback_and_reinstall(self):
-        with patch("builtins.input", side_effect=["3", "2", "", "", "invalid", "192.0.2.5"]), \
+        with patch("builtins.input", side_effect=["3", "2", "", "", "invalid", "192.0.2.5", ""]), \
                 patch.object(wizard, "reachable", side_effect=[False, True]) as probe:
             wizard.setup(self.home)
         probe.assert_called_with("192.0.2.5")
@@ -76,7 +76,7 @@ class Setup(unittest.TestCase):
         (self.home / ".codex/sessions").rmdir()
         (self.home / ".codex").rmdir()
         self.key.rename(self.home / "Downloads/desktop.key")
-        with patch("builtins.input", side_effect=["", "", "", ""]), \
+        with patch("builtins.input", side_effect=["", "", "", "", ""]), \
                 patch.object(wizard, "reachable", return_value=True):
             wizard.setup(self.home)
         config = json.loads((self.profile / "config.json").read_text())
@@ -118,3 +118,93 @@ class Setup(unittest.TestCase):
             self.assertFalse(wizard.reachable("tokn.local"))
             response.read.side_effect = TimeoutError()
             self.assertFalse(wizard.reachable("tokn.local"))
+
+    def test_polza_balance_and_http_errors(self):
+        with patch.object(wizard.http.client, "HTTPSConnection") as https:
+            conn = https.return_value
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"amount":124,"available":"0.005"}'
+            self.assertEqual(wizard.check_polza("test-only"), "0.01")
+            https.assert_called_with("polza.ai", timeout=8)
+            conn.request.assert_called_once_with("GET", "/api/v2/balance",
+                                                 headers={"Authorization": "Bearer test-only"})
+            for code, body in [(401, b""), (403, b""), (429, b""), (500, b""),
+                               (302, b""), (200, b'{"amount":42}'), (200, b"null"),
+                               (200, b'{"available":true}'), (200, b"x"*16385)]:
+                response.status, response.read.return_value = code, body
+                with self.subTest(code=code), self.assertRaises(wizard.PolzaError):
+                    wizard.check_polza("test-only")
+            conn.request.side_effect = TimeoutError()
+            with self.assertRaises(wizard.PolzaError):
+                wizard.check_polza("test-only")
+            self.assertEqual(https.call_count, conn.close.call_count)
+
+    def test_polza_initial_and_rotation(self):
+        with patch("builtins.input", side_effect=["1", "2", "", "", "1"]), \
+                patch.object(wizard, "reachable", return_value=True), \
+                patch.object(wizard.getpass, "getpass", return_value="test-only"), \
+                patch.object(wizard, "check_polza", return_value="42.00"):
+            wizard.setup(self.home)
+        config = self.profile / "config.json"
+        key = self.profile / "polza.key"
+        self.assertEqual(key.read_bytes(), b"test-only")
+        self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o600)
+        self.assertNotIn("test-only", config.read_text())
+        data = json.loads(config.read_text())
+        self.assertTrue(data["polza"])
+        self.assertEqual(data["polza_account"], "main")
+        data["polza_account"] = "work"
+        config.write_text(json.dumps(data))
+        with patch("builtins.input", return_value=""), self.assertRaises(SystemExit):
+            wizard.configure_polza(self.home)
+        self.assertEqual(key.read_bytes(), b"test-only")
+        with patch("builtins.input", return_value="1"), \
+                patch.object(wizard, "polza_key", return_value=b"replacement"):
+            wizard.configure_polza(self.home)
+        self.assertEqual(key.read_bytes(), b"replacement")
+        self.assertEqual(json.loads(config.read_text()), data)
+        self.assertEqual((self.profile / "pairing.key").read_bytes(), self.key.read_bytes())
+        self.assertIn("--user restart tokn.service", (self.home / "bus").read_text())
+
+    def test_polza_later_and_rollback(self):
+        self.profile.mkdir(parents=True)
+        self.bin.parent.mkdir(parents=True)
+        self.bin.touch()
+        config = self.profile / "config.json"
+        key = self.profile / "polza.key"
+        original = b'{"source":"desktop","opencode_port":4096,"host":"tokn.local"}'
+        config.write_bytes(original)
+        error = subprocess.CalledProcessError(1, ["systemctl"])
+        with patch.object(wizard, "polza_key", return_value=b"synthetic"), \
+                patch.object(wizard.subprocess, "run", side_effect=[None, error, None]), \
+                self.assertRaises(subprocess.CalledProcessError):
+            wizard.configure_polza(self.home)
+        self.assertEqual(config.read_bytes(), original)
+        self.assertFalse(key.exists())
+        key.write_bytes(b"old")
+        with patch("builtins.input", return_value="1"), \
+                patch.object(wizard, "polza_key", return_value=b"synthetic"), \
+                patch.object(wizard.subprocess, "run", side_effect=error), \
+                self.assertRaises(subprocess.CalledProcessError):
+            wizard.configure_polza(self.home)
+        self.assertEqual(key.read_bytes(), b"old")
+        self.assertEqual(config.read_bytes(), original)
+        key.unlink()
+        key.symlink_to(self.key)
+        with self.assertRaises(OSError):
+            wizard.configure_polza(self.home)
+        self.assertEqual(self.key.read_bytes(), bytes(range(32)))
+
+    def test_polza_invalid_secret_or_skip(self):
+        for value in ("", "Bearer value", "two\nlines", "x"*4097, "ключ"):
+            with patch.object(wizard.getpass, "getpass", return_value=value), \
+                    patch.object(wizard, "check_polza") as probe, self.assertRaises(wizard.PolzaError):
+                wizard.polza_key()
+            probe.assert_not_called()
+        with patch.object(wizard.getpass, "getpass", side_effect=wizard.getpass.GetPassWarning()), \
+                self.assertRaises(wizard.PolzaError):
+            wizard.polza_key()
+        with patch("builtins.input", side_effect=["1", ""]), \
+                patch.object(wizard, "polza_key", side_effect=wizard.PolzaError("401")):
+            self.assertIsNone(wizard.optional_polza())
