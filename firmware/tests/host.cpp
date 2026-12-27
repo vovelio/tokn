@@ -306,7 +306,7 @@ int main() {
     assert(has("Приветствие") && has("Пауза  5 мин"));
     capture("desk.ppm");
     press(320, 220);
-    assert(has("PSRAM") && has("RC2"));
+    assert(has("PSRAM") && has("RC3"));
     capture("about.ppm");
     press(220, 280);
     for (int i = 0; i < 4; ++i)
@@ -373,4 +373,24 @@ int main() {
     view.sessions.count = 0;
     updateDisplay(view);
     assert(!has("Работа завершена"));
+
+    press(70, 280);
+    view.sessions.count = 2;
+    auto &oc = view.sessions.items[0];
+    strcpy(oc.tool, "opencode");
+    strcpy(oc.model, "qwen");
+    strcpy(oc.state, "running");
+    oc.endMs = 0;
+    oc.hasTokens = true;
+    oc.tokens = 14200;
+    strcpy(view.sessions.items[1].state, "idle");
+    updateDisplay(view);
+    assert(has("Qwen") && has("В работе") && !has("Осталось"));
+    capture("oc-main.ppm");
+    press(80, 120);
+    assert(has("Qwen") && has("OpenCode"));
+    strcpy(oc.state, "idle");
+    oc.endMs = 110000;
+    updateDisplay(view);
+    assert(has("OpenCode   /") && has("Работа завершена"));
 }

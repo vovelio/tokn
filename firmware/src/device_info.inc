@@ -1,6 +1,6 @@
 void deviceInfo(const tokn::View &v) {
     title(tr("Об устройстве", "About device"));
-    text(255, 13, 209, "TOKN 1.0 RC2", mint, &golos19, LV_TEXT_ALIGN_RIGHT);
+    text(255, 13, 209, "TOKN 1.0 RC3", mint, &golos19, LV_TEXT_ALIGN_RIGHT);
     block(16, 49, 448, 1, tile);
 
     auto row = [](int y, const char *label, const char *value) {

@@ -52,7 +52,7 @@ class Setup(unittest.TestCase):
         self.addCleanup(os.umask, os.umask(0o077))
 
     def test_setup_fallback_and_reinstall(self):
-        with patch("builtins.input", side_effect=["2", "", "", "invalid", "192.0.2.5"]), \
+        with patch("builtins.input", side_effect=["3", "2", "", "", "invalid", "192.0.2.5"]), \
                 patch.object(wizard, "reachable", side_effect=[False, True]) as probe:
             wizard.setup(self.home)
         probe.assert_called_with("192.0.2.5")
@@ -72,13 +72,38 @@ class Setup(unittest.TestCase):
             wizard.setup(self.home)
         self.assertEqual(key.read_bytes(), self.key.read_bytes())
 
+    def test_default_opencode_without_codex(self):
+        (self.home / ".codex/sessions").rmdir()
+        (self.home / ".codex").rmdir()
+        self.key.rename(self.home / "Downloads/desktop.key")
+        with patch("builtins.input", side_effect=["", "", "", ""]), \
+                patch.object(wizard, "reachable", return_value=True):
+            wizard.setup(self.home)
+        config = json.loads((self.profile / "config.json").read_text())
+        self.assertEqual(config, dict(source="desktop", host="tokn.local", opencode_port=4096))
+        self.assertFalse((self.home / ".codex").exists())
+
+    def test_both_clients(self):
+        with patch("builtins.input", side_effect=["2", "2", "", "5001", "other"]), \
+                patch.object(wizard, "reachable", return_value=True):
+            config, _ = wizard.profile(self.home)
+        self.assertEqual(config, dict(source="laptop", host="tokn.local", opencode_port=5001,
+                                     codex_account="other", codex_dir=str(self.home / ".codex/sessions")))
+
+    def test_invalid_opencode_port(self):
+        for port in ("0", "65536", "-1", "1.5", "localhost:4096"):
+            with self.subTest(port=port), patch("builtins.input", side_effect=["1", "2", "", port]), \
+                    self.assertRaisesRegex(SystemExit, "Порт"):
+                wizard.setup(self.home)
+        self.assertFalse(self.bin.exists())
+
     def test_invalid_key_or_role(self):
-        for inputs in [["3"], ["1", str(self.key)], ["2", "", "a@b"]]:
+        for inputs in [["4"], ["1", "3"], ["1", "1", str(self.key)], ["3", "2", "", "a@b"]]:
             with patch("builtins.input", side_effect=inputs), self.assertRaises(SystemExit):
                 wizard.setup(self.home)
         for size in (31, 33):
             self.key.write_bytes(bytes(size))
-            with patch("builtins.input", side_effect=["2", ""]), self.assertRaises(SystemExit):
+            with patch("builtins.input", side_effect=["1", "2", ""]), self.assertRaises(SystemExit):
                 wizard.setup(self.home)
         self.assertFalse(self.bin.exists())
 

@@ -85,7 +85,15 @@ struct Card {
 };
 Card cards[14]{};
 unsigned count, selected;
-bool waiting;
+bool waiting, ocPrimary;
+int ocIndex = -1;
+int rankSession(const tokn::Session &s) {
+    if (!strcmp(s.state, "permission"))
+        return 3;
+    if (s.active())
+        return 2;
+    return !strcmp(s.state, "error") ? 1 : 0;
+}
 int approval = -1;
 lv_obj_t *durationLabel = nullptr;
 uint64_t sessionStartMs, lastSeconds;
@@ -94,9 +102,24 @@ void syncCards(const tokn::View &v) {
     Card old = cards[selected];
     count = selected = 0;
     waiting = v.waiting;
-    approval = -1;
+    approval = ocIndex = -1;
+    int best = -1;
+    bool codexData = false;
+    for (const auto &q : v.quotas)
+        if (!strcmp(q.provider, "codex") && q.visible)
+            codexData = true;
+    bool ocData = false;
+    for (const auto &s : v.sessions) {
+        if (!visibleSession(s))
+            continue;
+        if (!strcmp(s.tool, "codex"))
+            codexData = true;
+        else if (!strcmp(s.tool, "opencode"))
+            ocData = true;
+    }
+    ocPrimary = ocData && (!on(Codex) || !codexData);
     for (Flag tool : {Codex, OpenCode}) {
-        if (!on(tool))
+        if (!on(tool) || (ocPrimary && tool == Codex))
             continue;
         unsigned start = count;
         for (const auto &session : v.sessions) {
@@ -104,6 +127,10 @@ void syncCards(const tokn::View &v) {
                 continue;
             if (!v.demo && approval < 0 && !strcmp(session.state, "permission"))
                 approval = int(count);
+            if (tool == OpenCode && rankSession(session) > best) {
+                best = rankSession(session);
+                ocIndex = int(count);
+            }
             auto &c = cards[count++];
             c.tool = tool;
             c.source = session.source;
@@ -118,6 +145,8 @@ void syncCards(const tokn::View &v) {
                     selected = i;
         }
     }
+    if (ocPrimary && cards[selected].source == tokn::Unknown)
+        selected = unsigned(ocIndex);
 }
 void step(int direction) {
     if (count > 1) {
@@ -262,6 +291,11 @@ void input(lv_event_t *e) {
         return;
     }
     if (page == Overview && !waiting && p.y >= 54) {
+        if (ocIndex >= 0 && (ocPrimary || p.y >= 178) && p.y < 214) {
+            selected = unsigned(ocIndex);
+            go(Activity);
+            return;
+        }
         const int top = on(Codex) ? 178 : 54;
         Flag target = p.y < top ? Codex : OpenCode;
         if (target == OpenCode && p.y >= top + (on(Codex) ? 36 : 54))
@@ -680,8 +714,33 @@ void dashboard(const tokn::View &v) {
         }
         return;
     }
+    const tokn::Session *oc = nullptr;
+    if (ocIndex >= 0) {
+        const auto &card = cards[ocIndex];
+        for (const auto &s : v.sessions)
+            if (s.source == card.source && !strcmp(s.tool, "opencode") && !strcmp(s.id, card.id))
+                oc = &s;
+    }
     int y = 66;
-    if (on(Codex)) {
+    if (ocPrimary && oc) {
+        text(16, 64, 190, "OpenCode", mint, &golos24);
+        text(210, 68, 254, state(oc->state), gold, &golos19, LV_TEXT_ALIGN_RIGHT);
+        const char *name = !strcmp(oc->model, "qwen") ? "Qwen" :
+                           !strcmp(oc->model, "unknown") || !*oc->model ?
+                               tr("Модель не указана", "Model unavailable") : oc->model;
+        auto *label = text(16, 109, 448, name, paper, &golos24);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+        text(16, 160, 190, oc->source == tokn::Desktop ? tr("ПК", "Desktop") :
+             tr("Ноутбук", "Laptop"), muted);
+        if (oc->hasTokens) {
+            char amount[32], details[64];
+            formatTokens(amount, sizeof amount, oc->tokens);
+            snprintf(details, sizeof details, "%s %s", amount, tr("ток.", "tok"));
+            text(206, 160, 258, details, blue, &golos19, LV_TEXT_ALIGN_RIGHT);
+        }
+        block(16, 201, 448, 1, tile);
+        y = 215;
+    } else if (on(Codex)) {
         if (style == Classic || style == Light)
             text(16, 52, 448, tr("Codex   /   Осталось", "Codex   /   Remaining"), mint);
         if (style == Terminal) {
@@ -692,20 +751,14 @@ void dashboard(const tokn::View &v) {
         quota(v, 250, true);
         y = 181;
     }
-    if (on(OpenCode)) {
-        const char *status = nullptr;
-        for (const auto &s : v.sessions)
-            if (!strcmp(s.tool, "opencode")) {
-                status = s.state;
-                if (!strcmp(status, "permission"))
-                    break;
-            }
+    if (on(OpenCode) && !ocPrimary) {
+        const char *status = oc ? oc->state : nullptr;
         text(16, y, 150, style == Terminal ? "  OpenCode" : "OpenCode");
         text(170, y, 294, status ? state(status) : tr("Нет сессий", "No sessions"),
              status ? gold : muted, &golos19, LV_TEXT_ALIGN_RIGHT);
         y += on(Codex) ? 34 : 54;
     }
-    if (on(Polza)) {
+    if (on(Polza) && (!ocPrimary || v.balances.count)) {
         char money[64] = "--";
         for (const auto &b : v.balances)
             if (!strcmp(b.provider, "polza")) {

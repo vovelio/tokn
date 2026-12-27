@@ -67,6 +67,8 @@ def find_device():
 
 
 def profile(home):
+    client = input("1 — OpenCode CLI, 2 — OpenCode и Codex, 3 — Codex [1] > ").strip() or "1"
+    check(client in ("1", "2", "3"), "Выбери 1, 2 или 3.")
     role = input("1 — ПК, 2 — ноутбук [1] > ").strip() or "1"
     check(role in ("1", "2"), "Допустимы только 1 и 2.")
     source = "desktop" if role == "1" else "laptop"
@@ -81,13 +83,21 @@ def profile(home):
               "Ключ должен принадлежать текущему пользователю.")
         secret = f.read(33)
     check(len(secret) == 32, "Ключ должен содержать 32 байта. Скачай его заново.")
-    account = input("Псевдоним аккаунта Codex, одинаковый на обоих ПК для одного аккаунта [main] > ").strip() or "main"
-    check(re.fullmatch(r"[a-zA-Z0-9_.-]{1,48}", account), "Используй 1–48 латинских букв, цифр или ._-")
-    sessions = Path(os.environ.get("CODEX_HOME") or home / ".codex") / "sessions"
-    check(sessions.is_absolute() and sessions.is_dir() and not sessions.is_symlink(),
-          "Не найден каталог сессий Codex. Запусти запрос в Codex и повтори установку.")
-    return dict(source=source, codex_account=account, codex_dir=str(sessions),
-                host=find_device()), secret
+    data = {"source": source}
+    if client in ("1", "2"):
+        port = input("Порт OpenCode на 127.0.0.1 [4096] > ").strip() or "4096"
+        check(re.fullmatch(r"[0-9]{1,5}", port) and 1 <= int(port) <= 65535,
+              "Порт должен быть числом от 1 до 65535.")
+        data["opencode_port"] = int(port)
+    if client in ("2", "3"):
+        account = input("Псевдоним аккаунта Codex, одинаковый на обоих ПК для одного аккаунта [main] > ").strip() or "main"
+        check(re.fullmatch(r"[a-zA-Z0-9_.-]{1,48}", account), "Используй 1–48 латинских букв, цифр или ._-")
+        sessions = Path(os.environ.get("CODEX_HOME") or home / ".codex") / "sessions"
+        check(sessions.is_absolute() and sessions.is_dir() and not sessions.is_symlink(),
+              "Не найден каталог сессий Codex. Запусти запрос в Codex и повтори установку.")
+        data.update(codex_account=account, codex_dir=str(sessions))
+    data["host"] = find_device()
+    return data, secret
 
 
 def setup(home):
